@@ -1,9 +1,11 @@
 //! Ollama HTTP client and configuration.
 //!
-//! Only the endpoints needed by the decision engine are implemented:
-//! `GET /api/tags` (health/model discovery) and `POST /api/chat`.
+//! `tev1:4b` is a *decision* model. It does not support `/api/chat`; requests
+//! go to `POST /v1/systemone` with a shared state and typed questions. Model
+//! discovery uses `GET /api/tags`, which also reports each model's
+//! capabilities so the client can fail clearly when the configured model is
+//! not decision-capable.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -11,8 +13,8 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::chat::{ChatBackend, ChatMessage, ChatResponse};
 use crate::error::Error;
+use crate::systemone::{DecisionBackend, SystemOneRequest, SystemOneResponse};
 
 pub const DEFAULT_MODEL: &str = "tev1:4b";
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434";
@@ -21,25 +23,14 @@ pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434";
 pub struct OllamaConfig {
     /// Ollama base URL, e.g. `http://127.0.0.1:11434`.
     pub base_url: String,
-    /// Model tag, e.g. `tev1:4b`.
+    /// Model tag, e.g. `tev1:4b`. Must advertise the `decision` capability.
     pub model: String,
     /// End-to-end request timeout.
     pub request_timeout: Duration,
     /// TCP connect timeout.
     pub connect_timeout: Duration,
-    /// Sampling temperature. Low values keep decisions reproducible.
-    pub temperature: f64,
-    pub top_p: f64,
-    /// Fixed seed for repeatable sampling; `None` lets Ollama choose.
-    pub seed: Option<i64>,
-    /// Maximum generated tokens. Decisions are small.
-    pub num_predict: u32,
-    /// Optional context window override.
-    pub num_ctx: Option<u32>,
     /// How long Ollama keeps the model loaded between calls.
     pub keep_alive: String,
-    /// Use Ollama structured outputs (`format` JSON schema).
-    pub structured_output: bool,
 }
 
 impl Default for OllamaConfig {
@@ -47,15 +38,12 @@ impl Default for OllamaConfig {
         Self {
             base_url: DEFAULT_BASE_URL.to_string(),
             model: DEFAULT_MODEL.to_string(),
-            request_timeout: Duration::from_secs(45),
+            // Decision models score each question with a full forward pass.
+            // On CPU-only machines a 4B model can take many minutes for the
+            // five-question profile, so the default is deliberately generous.
+            request_timeout: Duration::from_secs(1_800),
             connect_timeout: Duration::from_secs(3),
-            temperature: 0.1,
-            top_p: 0.9,
-            seed: Some(7),
-            num_predict: 512,
-            num_ctx: Some(8_192),
             keep_alive: "10m".to_string(),
-            structured_output: true,
         }
     }
 }
@@ -64,8 +52,7 @@ impl OllamaConfig {
     /// Read overrides from the environment.
     ///
     /// Supported variables: `SYSTEM1_OLLAMA_URL` (falls back to `OLLAMA_HOST`),
-    /// `SYSTEM1_MODEL`, `SYSTEM1_TIMEOUT_SECS`, `SYSTEM1_TEMPERATURE`, and
-    /// `SYSTEM1_SEED`.
+    /// `SYSTEM1_MODEL`, `SYSTEM1_TIMEOUT_SECS`, and `SYSTEM1_KEEP_ALIVE`.
     pub fn from_env() -> Result<Self, Error> {
         let mut config = Self::default();
 
@@ -83,7 +70,9 @@ impl OllamaConfig {
         }
         if let Ok(value) = std::env::var("SYSTEM1_TIMEOUT_SECS") {
             match value.trim().parse::<u64>() {
-                Ok(seconds) => config.request_timeout = Duration::from_secs(seconds.clamp(1, 600)),
+                Ok(seconds) => {
+                    config.request_timeout = Duration::from_secs(seconds.clamp(1, 3_600))
+                }
                 Err(_) => {
                     return Err(Error::Config(format!(
                         "SYSTEM1_TIMEOUT_SECS is not an integer: {value}"
@@ -91,27 +80,10 @@ impl OllamaConfig {
                 }
             }
         }
-        if let Ok(value) = std::env::var("SYSTEM1_TEMPERATURE") {
-            match value.trim().parse::<f64>() {
-                Ok(temperature) if temperature.is_finite() => {
-                    config.temperature = temperature.clamp(0.0, 2.0);
-                }
-                _ => {
-                    return Err(Error::Config(format!(
-                        "SYSTEM1_TEMPERATURE is not a number: {value}"
-                    )));
-                }
-            }
-        }
-        if let Ok(value) = std::env::var("SYSTEM1_SEED") {
-            match value.trim().parse::<i64>() {
-                Ok(seed) => config.seed = Some(seed),
-                Err(_) => {
-                    return Err(Error::Config(format!(
-                        "SYSTEM1_SEED is not an integer: {value}"
-                    )));
-                }
-            }
+        if let Ok(value) = std::env::var("SYSTEM1_KEEP_ALIVE")
+            && !value.trim().is_empty()
+        {
+            config.keep_alive = value.trim().to_string();
         }
 
         config.validate()?;
@@ -121,6 +93,9 @@ impl OllamaConfig {
     fn validate(&mut self) -> Result<(), Error> {
         if self.model.trim().is_empty() {
             return Err(Error::Config("model must not be empty".to_string()));
+        }
+        if self.keep_alive.trim().is_empty() {
+            return Err(Error::Config("keep_alive must not be empty".to_string()));
         }
         self.base_url = normalize_base_url(&self.base_url);
         let url = Url::parse(&self.base_url)
@@ -134,14 +109,6 @@ impl OllamaConfig {
             return Err(Error::Config(
                 "request timeout must be positive".to_string(),
             ));
-        }
-        if !self.temperature.is_finite() || !(0.0..=2.0).contains(&self.temperature) {
-            return Err(Error::Config(
-                "temperature must be between 0 and 2".to_string(),
-            ));
-        }
-        if !self.top_p.is_finite() || !(0.0..=1.0).contains(&self.top_p) {
-            return Err(Error::Config("top_p must be between 0 and 1".to_string()));
         }
         Ok(())
     }
@@ -163,14 +130,18 @@ pub struct Health {
     pub model: String,
     pub model_present: bool,
     pub models: Vec<String>,
+    /// Capabilities reported by `/api/tags` for the configured model.
+    pub capabilities: Vec<String>,
+    /// `Some(true)` when the model advertises `decision`; `None` when an older
+    /// server reports no capabilities, so the caller may still try.
+    pub decision_capable: Option<bool>,
 }
 
 pub struct OllamaClient {
     config: OllamaConfig,
     http: reqwest::Client,
-    chat_url: String,
+    systemone_url: String,
     tags_url: String,
-    structured_output: AtomicBool,
 }
 
 impl std::fmt::Debug for OllamaClient {
@@ -179,10 +150,6 @@ impl std::fmt::Debug for OllamaClient {
             .debug_struct("OllamaClient")
             .field("base_url", &self.config.base_url)
             .field("model", &self.config.model)
-            .field(
-                "structured_output",
-                &self.structured_output.load(Ordering::Relaxed),
-            )
             .finish()
     }
 }
@@ -199,16 +166,14 @@ impl OllamaClient {
             .map_err(|error| Error::Config(format!("failed to build HTTP client: {error}")))?;
 
         let base = config.base_url.trim_end_matches('/');
-        let chat_url = format!("{base}/api/chat");
+        let systemone_url = format!("{base}/v1/systemone");
         let tags_url = format!("{base}/api/tags");
-        let structured = config.structured_output;
 
         Ok(Self {
             config,
             http,
-            chat_url,
+            systemone_url,
             tags_url,
-            structured_output: AtomicBool::new(structured),
         })
     }
 
@@ -224,7 +189,8 @@ impl OllamaClient {
         &self.config.model
     }
 
-    /// Check connectivity and whether the configured model is installed.
+    /// Check connectivity, whether the configured model is installed, and
+    /// whether it advertises the `decision` capability.
     pub async fn health(&self) -> Result<Health, Error> {
         let response = self
             .http
@@ -249,129 +215,64 @@ impl OllamaClient {
             Error::InvalidResponse(format!("{error}; response began: {}", truncate(&body, 300)))
         })?;
 
-        let models: Vec<String> = parsed
-            .models
-            .into_iter()
-            .filter_map(|model| model.name.or(model.model))
-            .collect();
-        let model_present = models
-            .iter()
-            .any(|name| model_matches(name, &self.config.model));
+        let mut names = Vec::new();
+        let mut matching_capabilities = None;
+        for model in parsed.models {
+            let TagModel {
+                name,
+                model: model_name,
+                capabilities,
+            } = model;
+            let Some(name) = name.or(model_name) else {
+                continue;
+            };
+            if model_matches(&name, &self.config.model) {
+                matching_capabilities = Some(capabilities);
+            }
+            names.push(name);
+        }
+
+        let model_present = matching_capabilities.is_some();
+        let capabilities = matching_capabilities.unwrap_or_default();
+        let decision_capable = decision_capability(&capabilities);
 
         Ok(Health {
             base_url: self.config.base_url.clone(),
             model: self.config.model.clone(),
             model_present,
-            models,
+            models: names,
+            capabilities,
+            decision_capable,
         })
     }
 
-    /// Return the health report, or a clear error when the model is missing.
+    /// Return the health report, or a clear error when the model is missing or
+    /// cannot answer System One questions.
     pub async fn ensure_model(&self) -> Result<Health, Error> {
         let health = self.health().await?;
         if !health.model_present {
             return Err(Error::ModelMissing(self.config.model.clone()));
         }
+        if health.decision_capable == Some(false) {
+            return Err(Error::UnsupportedModel {
+                model: self.config.model.clone(),
+                capabilities: health.capabilities.clone(),
+            });
+        }
         Ok(health)
     }
 
-    /// Chat with the configured model. Falls back to prompt-only JSON if the
-    /// server rejects structured outputs.
-    pub async fn chat_completion(
-        &self,
-        messages: Vec<ChatMessage>,
-        format: Option<Value>,
-    ) -> Result<ChatResponse, Error> {
-        let include_format = format.is_some() && self.structured_output.load(Ordering::Relaxed);
-
-        let body = self.build_body(
-            &messages,
-            include_format.then_some(format.as_ref()).flatten(),
-        );
-        match self.send_chat(&body).await {
-            Ok(response) => Ok(response),
-            Err(Error::HttpStatus {
-                status,
-                body: error_body,
-            }) if include_format && status == 400 && looks_like_format_error(&error_body) => {
-                self.structured_output.store(false, Ordering::Relaxed);
-                tracing::warn!(
-                    model = %self.config.model,
-                    "Ollama rejected structured output; retrying without the format schema"
-                );
-                let body = self.build_body(&messages, None);
-                self.send_chat(&body).await
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    fn build_body(&self, messages: &[ChatMessage], format: Option<&Value>) -> Value {
-        let mut options = json!({
-            "temperature": self.config.temperature,
-            "top_p": self.config.top_p,
-            "num_predict": self.config.num_predict,
-        });
-        if let Some(seed) = self.config.seed {
-            options["seed"] = json!(seed);
-        }
-        if let Some(num_ctx) = self.config.num_ctx {
-            options["num_ctx"] = json!(num_ctx);
-        }
-
-        let mut body = json!({
-            "model": self.config.model,
-            "messages": messages,
-            "stream": false,
-            "keep_alive": self.config.keep_alive,
-            "options": options,
-        });
-        if let Some(schema) = format {
-            body["format"] = schema.clone();
-        }
-        body
-    }
-
-    async fn send_chat(&self, body: &Value) -> Result<ChatResponse, Error> {
-        let response = self
-            .http
-            .post(&self.chat_url)
-            .json(body)
-            .send()
-            .await
-            .map_err(|error| self.transport_error(error))?;
-        let status = response.status();
-        let text = response
-            .text()
-            .await
-            .map_err(|error| self.transport_error(error))?;
-
-        if !status.is_success() {
-            return Err(Error::HttpStatus {
-                status: status.as_u16(),
-                body: truncate(&text, 1_200),
-            });
-        }
-
-        let parsed: OllamaChatResponse = serde_json::from_str(&text).map_err(|error| {
-            Error::InvalidResponse(format!("{error}; response began: {}", truncate(&text, 300)))
+    fn request_body(&self, request: &SystemOneRequest) -> Result<Value, Error> {
+        let mut body = serde_json::to_value(request)
+            .map_err(|error| Error::InvalidRequest(error.to_string()))?;
+        let object = body.as_object_mut().ok_or_else(|| {
+            Error::InvalidRequest("System One request did not serialize to an object".to_string())
         })?;
-
-        let content = parsed
-            .message
-            .map(|message| message.content)
-            .unwrap_or_default();
-        if content.trim().is_empty() {
-            return Err(Error::EmptyResponse);
+        object.insert("model".to_string(), json!(self.config.model));
+        if !object.contains_key("keep_alive") {
+            object.insert("keep_alive".to_string(), json!(self.config.keep_alive));
         }
-
-        Ok(ChatResponse {
-            content,
-            done_reason: parsed.done_reason,
-            eval_count: parsed.eval_count,
-            prompt_eval_count: parsed.prompt_eval_count,
-            total_duration_ns: parsed.total_duration,
-        })
+        Ok(body)
     }
 
     fn transport_error(&self, error: reqwest::Error) -> Error {
@@ -387,17 +288,55 @@ impl OllamaClient {
 }
 
 #[async_trait]
-impl ChatBackend for OllamaClient {
+impl DecisionBackend for OllamaClient {
     fn model(&self) -> &str {
         &self.config.model
     }
 
-    async fn chat(
-        &self,
-        messages: Vec<ChatMessage>,
-        format: Option<Value>,
-    ) -> Result<ChatResponse, Error> {
-        self.chat_completion(messages, format).await
+    async fn answer(&self, request: &SystemOneRequest) -> Result<SystemOneResponse, Error> {
+        let body = self.request_body(request)?;
+        let response = self
+            .http
+            .post(&self.systemone_url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|error| self.transport_error(error))?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|error| self.transport_error(error))?;
+
+        if !status.is_success() {
+            if status.as_u16() == 404 {
+                return Err(Error::ModelMissing(self.config.model.clone()));
+            }
+            return Err(Error::HttpStatus {
+                status: status.as_u16(),
+                body: truncate(&text, 1_200),
+            });
+        }
+
+        let parsed: SystemOneResponse = serde_json::from_str(&text).map_err(|error| {
+            Error::InvalidResponse(format!("{error}; response began: {}", truncate(&text, 300)))
+        })?;
+        if parsed.answers.is_empty() {
+            return Err(Error::EmptyResponse);
+        }
+        Ok(parsed)
+    }
+}
+
+fn decision_capability(capabilities: &[String]) -> Option<bool> {
+    if capabilities.is_empty() {
+        None
+    } else {
+        Some(
+            capabilities
+                .iter()
+                .any(|capability| capability.eq_ignore_ascii_case("decision")),
+        )
     }
 }
 
@@ -406,13 +345,6 @@ fn model_matches(candidate: &str, wanted: &str) -> bool {
         name.trim().strip_suffix(":latest").unwrap_or(name.trim())
     }
     normalize(candidate).eq_ignore_ascii_case(normalize(wanted))
-}
-
-fn looks_like_format_error(body: &str) -> bool {
-    let lower = body.to_ascii_lowercase();
-    ["format", "schema", "grammar", "json"]
-        .iter()
-        .any(|needle| lower.contains(needle))
 }
 
 fn truncate(text: &str, limit: usize) -> String {
@@ -435,31 +367,16 @@ struct TagModel {
     name: Option<String>,
     #[serde(default)]
     model: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct OllamaChatResponse {
     #[serde(default)]
-    message: Option<OllamaMessage>,
-    #[serde(default)]
-    done_reason: Option<String>,
-    #[serde(default)]
-    eval_count: Option<u64>,
-    #[serde(default)]
-    prompt_eval_count: Option<u64>,
-    #[serde(default)]
-    total_duration: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
-struct OllamaMessage {
-    #[serde(default)]
-    content: String,
+    capabilities: Vec<String>,
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+    use crate::systemone::{Question, SystemOneRequest};
 
     #[test]
     fn normalizes_hosts() {
@@ -481,13 +398,42 @@ mod tests {
     }
 
     #[test]
-    fn body_includes_schema_and_options() {
+    fn request_body_injects_model_and_keep_alive() {
         let client = OllamaClient::new(OllamaConfig::default()).unwrap();
-        let schema = json!({"type": "object"});
-        let body = client.build_body(&[ChatMessage::user("hello")], Some(&schema));
+        let request = SystemOneRequest::new(
+            json!({"symbol": "BTCUSDT"}),
+            BTreeMap::from([(
+                "action".to_string(),
+                Question::choice("Pick", [("buy", "Long"), ("hold", "Wait")]),
+            )]),
+        );
+        let body = client.request_body(&request).unwrap();
         assert_eq!(body["model"], DEFAULT_MODEL);
-        assert_eq!(body["stream"], false);
-        assert_eq!(body["format"]["type"], "object");
-        assert_eq!(body["options"]["temperature"], 0.1);
+        assert_eq!(body["keep_alive"], "10m");
+        assert_eq!(body["state"]["symbol"], "BTCUSDT");
+        assert_eq!(body["questions"]["action"]["type"], "choice");
+    }
+
+    #[test]
+    fn classifies_decision_capability() {
+        assert_eq!(decision_capability(&[]), None);
+        assert_eq!(decision_capability(&["decision".to_string()]), Some(true));
+        assert_eq!(
+            decision_capability(&["completion".to_string(), "tools".to_string()]),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn reads_capabilities_from_tags() {
+        let body = r#"{
+            "models": [
+                {"name": "tev1:4b", "capabilities": ["decision"]},
+                {"name": "qwen3.5:4b", "capabilities": ["completion", "tools"]}
+            ]
+        }"#;
+        let parsed: TagsResponse = serde_json::from_str(body).unwrap();
+        assert_eq!(parsed.models.len(), 2);
+        assert_eq!(parsed.models[0].capabilities, vec!["decision"]);
     }
 }

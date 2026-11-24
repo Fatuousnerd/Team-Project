@@ -25,6 +25,10 @@ async fn live_decision_smoke() {
     assert!(outcome.decision.confidence.is_finite());
     assert!(outcome.attempts >= 1);
     assert_eq!(outcome.model, system.model());
+    assert!(
+        outcome.answers.is_some(),
+        "decision outcome should retain the raw System One answers"
+    );
 
     match outcome.decision.action {
         Action::Buy | Action::Sell => {

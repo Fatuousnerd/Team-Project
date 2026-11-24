@@ -20,14 +20,23 @@ pub enum Error {
     #[error("model `{0}` is not installed in Ollama (run `ollama pull {0}`)")]
     ModelMissing(String),
 
+    #[error(
+        "model `{model}` does not support the System One decision API (capabilities: {capabilities:?}); \
+         use a decision model such as `tev1:4b` or `nimble`"
+    )]
+    UnsupportedModel {
+        model: String,
+        capabilities: Vec<String>,
+    },
+
+    #[error("could not build an Ollama request: {0}")]
+    InvalidRequest(String),
+
     #[error("Ollama returned an empty response")]
     EmptyResponse,
 
     #[error("Ollama returned an invalid response: {0}")]
     InvalidResponse(String),
-
-    #[error("could not parse decision JSON: {0}")]
-    Parse(String),
 
     #[error("request failed: {0}")]
     Request(#[from] reqwest::Error),

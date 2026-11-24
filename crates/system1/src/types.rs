@@ -551,6 +551,9 @@ pub struct DecisionOutcome {
     pub model: String,
     pub latency_ms: u64,
     pub attempts: u32,
+    /// Raw System One answers, kept for audit and UI transparency.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answers: Option<crate::systemone::SystemOneResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

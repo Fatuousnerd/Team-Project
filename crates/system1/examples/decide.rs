@@ -45,25 +45,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("model:     {}", client.model());
     println!("ollama:    {}", client.config().base_url);
 
-    match client.health().await {
+    let system = System1::new(client, System1Config::default());
+    match system.ensure_model().await {
         Ok(health) => {
-            if !health.model_present {
-                eprintln!(
-                    "model `{}` is not installed. Run `ollama pull {}`.",
-                    health.model, health.model
-                );
-                return Err("model is not installed".into());
-            }
             println!("available: {}", health.models.join(", "));
+            println!("capabilities: {}", health.capabilities.join(", "));
         }
         Err(error) => {
-            eprintln!("could not reach Ollama: {error}");
-            eprintln!("Start it with `ollama serve`, then run `ollama pull tev1:4b`.");
+            eprintln!("{error}");
+            eprintln!(
+                "Start Ollama with `ollama serve`, then run `ollama pull tev1:4b` \
+                 (a decision model)."
+            );
             return Err(error.into());
         }
     }
-
-    let system = System1::new(client, System1Config::default());
     let context = sample_context();
     let started = std::time::Instant::now();
     let outcome = system.decide(&context).await?;
@@ -100,7 +96,7 @@ fn print_help() {
         "system1 decide example\n\n\
          Usage: cargo run -p system1 --example decide [-- --model NAME --url URL]\n\n\
          Environment overrides: SYSTEM1_OLLAMA_URL / OLLAMA_HOST, SYSTEM1_MODEL,\n\
-         SYSTEM1_TIMEOUT_SECS, SYSTEM1_TEMPERATURE, SYSTEM1_SEED"
+         SYSTEM1_TIMEOUT_SECS, SYSTEM1_KEEP_ALIVE"
     );
 }
 
