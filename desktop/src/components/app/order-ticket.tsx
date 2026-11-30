@@ -86,9 +86,7 @@ export function OrderTicket({ quote }: { quote: Quote }) {
 			}
 
 			toast.success(`${type} ${side.toLowerCase()} · ${quote.symbol}`, {
-				description: `${fmtQty(numericQuantity)} @ ${fmtPrice(order.price, quote.market)} · ${
-					order.status === "Filled" ? "filled" : "working"
-				} on paper account`,
+				description: `${fmtQty(numericQuantity)} @ ${fmtPrice(order.price, quote.market)} · ${order.status.toLowerCase()} on paper account`,
 			});
 		} catch (error) {
 			toast.error("Order rejected", {

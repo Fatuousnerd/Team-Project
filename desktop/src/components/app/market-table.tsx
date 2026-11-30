@@ -20,7 +20,7 @@ type SortKey = "symbol" | "price" | "change" | "volume";
 const HEADINGS: Array<{ key: SortKey; label: string; className?: string }> = [
 	{ key: "symbol", label: "Instrument", className: "ps-4" },
 	{ key: "price", label: "Last", className: "text-end" },
-	{ key: "change", label: "24h", className: "text-end" },
+	{ key: "change", label: "Change", className: "text-end" },
 	{
 		key: "volume",
 		label: "Volume",

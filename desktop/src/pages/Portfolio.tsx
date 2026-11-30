@@ -1,7 +1,15 @@
-import { Banknote, Plus, TrendingUp, Wallet } from "lucide-react";
+import {
+	ArrowDownToLine,
+	ArrowUpFromLine,
+	Banknote,
+	Plus,
+	TrendingUp,
+	Wallet,
+} from "lucide-react";
+import { useState } from "react";
 import { Link } from "react-router";
-import { toast } from "sonner";
 import { AllocationChart } from "@/components/app/allocation-chart";
+import { CashDialog, type CashMode } from "@/components/app/cash-dialog";
 import { Page } from "@/components/app/page";
 import { PositionsTable } from "@/components/app/positions-table";
 import {
@@ -13,7 +21,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { portfolioStats } from "@/lib/market/derive";
-import { fmtMoney } from "@/lib/market/format";
+import { fmtDateTime, fmtMoney } from "@/lib/market/format";
 import { EMPTY_ACCOUNT, useMarketStore } from "@/lib/market/store";
 import { cn } from "@/lib/utils";
 
@@ -29,8 +37,13 @@ export default function Portfolio() {
 	const setActiveAccount = useMarketStore((state) => state.setActiveAccount);
 	const positions = useMarketStore((state) => state.positions);
 	const quotes = useMarketStore((state) => state.quotes);
+	const cash = useMarketStore((state) => state.cash);
+	const [cashMode, setCashMode] = useState<CashMode | null>(null);
 
 	const stats = portfolioStats(account, positions, quotes);
+	const recentCash = cash
+		.filter((entry) => entry.accountId === account.id)
+		.slice(0, 4);
 
 	return (
 		<Page>
@@ -42,14 +55,18 @@ export default function Portfolio() {
 						<Button
 							variant="outline"
 							size="sm"
-							onClick={() =>
-								toast.info("Deposits are disabled", {
-									description: "Paper accounts are funded automatically.",
-								})
-							}
+							onClick={() => setCashMode("deposit")}
 						>
-							<Banknote className="size-3.5" />
+							<ArrowDownToLine className="size-3.5" />
 							Deposit
+						</Button>
+						<Button
+							variant="outline"
+							size="sm"
+							onClick={() => setCashMode("withdraw")}
+						>
+							<ArrowUpFromLine className="size-3.5" />
+							Withdraw
 						</Button>
 						<Button asChild size="sm">
 							<Link to="/markets">
@@ -125,6 +142,74 @@ export default function Portfolio() {
 					<Card>
 						<CardHeader>
 							<SectionHeader
+								title="Cash"
+								description="Deposits and withdrawals are saved locally"
+								actions={
+									<span className="num text-xs font-medium">
+										{fmtMoney(account.balance)}
+									</span>
+								}
+							/>
+						</CardHeader>
+						<CardContent className="flex flex-col gap-3">
+							<div className="grid grid-cols-2 gap-2">
+								<Button
+									variant="outline"
+									size="sm"
+									onClick={() => setCashMode("deposit")}
+								>
+									<ArrowDownToLine className="size-3.5" />
+									Deposit
+								</Button>
+								<Button
+									variant="outline"
+									size="sm"
+									onClick={() => setCashMode("withdraw")}
+								>
+									<ArrowUpFromLine className="size-3.5" />
+									Withdraw
+								</Button>
+							</div>
+							{recentCash.length > 0 ? (
+								<div className="divide-y divide-border/60 rounded-lg border border-border/70">
+									{recentCash.map((entry) => (
+										<div
+											key={entry.id}
+											className="flex items-center justify-between gap-2 px-3 py-1.5"
+										>
+											<div className="flex min-w-0 flex-col">
+												<span className="truncate text-[11px] capitalize">
+													{entry.kind}
+												</span>
+												<span className="num text-[10px] text-muted-foreground">
+													{fmtDateTime(entry.at)}
+												</span>
+											</div>
+											<span
+												className={cn(
+													"num text-xs font-medium",
+													entry.kind === "deposit"
+														? "text-positive"
+														: "text-negative",
+												)}
+											>
+												{entry.kind === "deposit" ? "+" : "-"}
+												{fmtMoney(entry.amount)}
+											</span>
+										</div>
+									))}
+								</div>
+							) : (
+								<p className="text-[11px] text-muted-foreground">
+									No cash movements yet.
+								</p>
+							)}
+						</CardContent>
+					</Card>
+
+					<Card>
+						<CardHeader>
+							<SectionHeader
 								title="Accounts"
 								description="Choose the account used for new orders"
 							/>
@@ -165,6 +250,10 @@ export default function Portfolio() {
 					</Card>
 				</div>
 			</div>
+
+			{cashMode ? (
+				<CashDialog mode={cashMode} onClose={() => setCashMode(null)} />
+			) : null}
 		</Page>
 	);
 }

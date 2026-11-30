@@ -1,4 +1,4 @@
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::market::{round, MockMarket};
 use crate::types::*;
 use chrono::Utc;
@@ -487,6 +487,7 @@ impl TradingEngine {
                 id,
                 Account {
                     id,
+                    owner_id: None,
                     name: name.to_string(),
                     kind: kind.to_string(),
                     balance,
@@ -504,11 +505,24 @@ impl TradingEngine {
 
     /// Create a funded account. Used for bot sleeves.
     pub fn create_account(&self, name: String, balance: Decimal, kind: &str) -> Uuid {
+        self.create_owned_account(name, balance, kind, None)
+    }
+
+    /// Create a funded account owned by a user, or a bot sleeve when `owner_id`
+    /// is `None`.
+    pub fn create_owned_account(
+        &self,
+        name: String,
+        balance: Decimal,
+        kind: &str,
+        owner_id: Option<Uuid>,
+    ) -> Uuid {
         let id = Uuid::new_v4();
         self.accounts.write().unwrap().insert(
             id,
             Account {
                 id,
+                owner_id,
                 name,
                 kind: kind.to_string(),
                 balance,
@@ -524,18 +538,87 @@ impl TradingEngine {
         id
     }
 
+    /// Insert an account loaded from the database without resetting its state.
+    pub fn upsert_account(&self, account: Account) {
+        self.accounts.write().unwrap().insert(account.id, account);
+    }
+
+    /// Re-attach a persisted order to its book so order history survives a
+    /// restart. Working orders are cancelled during hydration instead of being
+    /// left in the book.
+    pub fn restore_order(&self, order: Order) {
+        let mut books = self.order_books.write().unwrap();
+        let book = books
+            .entry(order.symbol.clone())
+            .or_insert_with(|| OrderBook::new(order.symbol.clone()));
+        book.orders.insert(order.id, order);
+    }
+
+    pub fn restore_trades(&self, trades: Vec<Trade>) {
+        let mut log = self.trades.lock().unwrap();
+        log.extend(trades);
+        const MAX_TRADES: usize = 5_000;
+        if log.len() > MAX_TRADES {
+            let excess = log.len() - MAX_TRADES;
+            log.drain(0..excess);
+        }
+    }
+
+    /// Apply a deposit (`deposit = true`) or withdrawal to an account's cash.
+    /// Deposits and withdrawals shift the P&L baseline so trading performance
+    /// is measured independently of cash movements.
+    pub fn adjust_cash(
+        &self,
+        account_id: Uuid,
+        amount: Decimal,
+        deposit: bool,
+    ) -> AppResult<Account> {
+        if amount <= Decimal::ZERO {
+            return Err(AppError::BadRequest(
+                "Amount must be greater than zero.".to_string(),
+            ));
+        }
+        let mut accounts = self.accounts.write().unwrap();
+        let account = accounts
+            .get_mut(&account_id)
+            .ok_or_else(|| AppError::NotFound(format!("Account {account_id} not found")))?;
+        if !deposit && amount > account.balance {
+            return Err(AppError::BadRequest(
+                "Withdrawal exceeds available cash.".to_string(),
+            ));
+        }
+        if deposit {
+            account.balance += amount;
+            account.equity += amount;
+            account.initial_balance += amount;
+        } else {
+            account.balance -= amount;
+            account.equity -= amount;
+            account.initial_balance -= amount;
+        }
+        account.day_pnl = account.equity - account.initial_balance;
+        account.buying_power =
+            (account.equity * Decimal::from(2) - account.margin_used).max(Decimal::ZERO);
+        Ok(account.clone())
+    }
+
     pub fn place_order(&self, req: PlaceOrderRequest) -> AppResult<Order> {
+        self.place_order_detailed(req).map(|(order, _)| order)
+    }
+
+    /// Place an order and also return the fills it produced, so the HTTP layer
+    /// can persist them.
+    pub fn place_order_detailed(&self, req: PlaceOrderRequest) -> AppResult<(Order, Vec<Trade>)> {
         let account_id = req.account_id;
         let symbol = Symbol::new(req.symbol);
 
-        {
+        let is_user = {
             let accounts = self.accounts.read().unwrap();
-            if !accounts.contains_key(&account_id) {
-                return Err(crate::error::AppError::NotFound(format!(
-                    "Account {account_id} not found"
-                )));
-            }
-        }
+            let account = accounts.get(&account_id).ok_or_else(|| {
+                crate::error::AppError::NotFound(format!("Account {account_id} not found"))
+            })?;
+            account.owner_id.is_some()
+        };
 
         let order = Order {
             id: Uuid::new_v4(),
@@ -558,6 +641,21 @@ impl TradingEngine {
                 .or_insert_with(|| OrderBook::new(symbol.clone()));
             book.place_order(order.clone())?
         };
+
+        // User limit orders are immediate-or-cancel. Letting them rest would
+        // allow bot flow to fill them passively outside an authenticated
+        // request, which would make the persisted balance and the in-memory
+        // book disagree. Bot quoters still rest their own limit orders.
+        if is_user && order.order_type == OrderType::Limit {
+            let mut books = self.order_books.write().unwrap();
+            if let Some(book) = books.get_mut(&symbol) {
+                if let Some(current) = book.get_order(&order.id) {
+                    if current.filled_quantity < current.quantity {
+                        book.cancel_order(&order.id)?;
+                    }
+                }
+            }
+        }
 
         {
             let mut trades_log = self.trades.lock().unwrap();
@@ -582,7 +680,7 @@ impl TradingEngine {
             })?
         };
 
-        Ok(final_order)
+        Ok((final_order, trades))
     }
 
     pub fn cancel_order(&self, id: &Uuid) -> AppResult<Order> {
@@ -884,5 +982,62 @@ impl TradingEngine {
 impl Default for TradingEngine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_limit_orders_are_immediate_or_cancel() {
+        let engine = TradingEngine::new();
+        let account = engine.create_owned_account(
+            "Test".to_string(),
+            Decimal::from(100_000),
+            "Paper trading",
+            Some(Uuid::new_v4()),
+        );
+        let (order, trades) = engine
+            .place_order_detailed(PlaceOrderRequest {
+                account_id: account,
+                symbol: "AAPL".to_string(),
+                side: OrderSide::Buy,
+                r#type: OrderType::Limit,
+                price: Some(Decimal::from(1)),
+                quantity: Decimal::from(2),
+            })
+            .unwrap();
+        assert!(trades.is_empty());
+        assert_eq!(order.status, OrderStatus::Cancelled);
+        assert_eq!(order.filled_quantity, Decimal::ZERO);
+    }
+
+    #[test]
+    fn cash_movements_shift_the_pnl_baseline() {
+        let engine = TradingEngine::new();
+        let account = engine.create_owned_account(
+            "Test".to_string(),
+            Decimal::from(100_000),
+            "Paper trading",
+            Some(Uuid::new_v4()),
+        );
+
+        let after_deposit = engine
+            .adjust_cash(account, Decimal::from(5_000), true)
+            .unwrap();
+        assert_eq!(after_deposit.balance, Decimal::from(105_000));
+        assert_eq!(after_deposit.initial_balance, Decimal::from(105_000));
+        assert_eq!(after_deposit.day_pnl, Decimal::ZERO);
+
+        let after_withdrawal = engine
+            .adjust_cash(account, Decimal::from(2_000), false)
+            .unwrap();
+        assert_eq!(after_withdrawal.balance, Decimal::from(103_000));
+        assert_eq!(after_withdrawal.initial_balance, Decimal::from(103_000));
+
+        assert!(engine
+            .adjust_cash(account, Decimal::from(200_000), false)
+            .is_err());
     }
 }

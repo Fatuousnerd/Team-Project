@@ -8,6 +8,7 @@ import {
 } from "@/components/app/command-palette";
 import { ConnectionPill } from "@/components/app/connection-pill";
 import { ThemeToggle } from "@/components/app/theme-toggle";
+import { UserMenu } from "@/components/app/user-menu";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -131,6 +132,7 @@ export function TopBar() {
 				<div className="hidden sm:block">
 					<AccountSwitcher />
 				</div>
+				<UserMenu />
 			</div>
 
 			<CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />

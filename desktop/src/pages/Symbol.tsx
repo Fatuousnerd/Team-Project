@@ -77,8 +77,8 @@ export default function SymbolPage() {
 			value: fmtPrice(quote.ask, quote.market),
 			tone: "negative",
 		},
-		{ label: "24h high", value: fmtPrice(quote.high, quote.market) },
-		{ label: "24h low", value: fmtPrice(quote.low, quote.market) },
+		{ label: "Session high", value: fmtPrice(quote.high, quote.market) },
+		{ label: "Session low", value: fmtPrice(quote.low, quote.market) },
 		{ label: "Volume", value: fmtCompact(quote.volume) },
 	];
 
@@ -140,7 +140,7 @@ export default function SymbolPage() {
 						<CardHeader>
 							<SectionHeader
 								title="Price chart"
-								description={`${quote.market} · intraday price action`}
+								description={`${quote.market} · ${timeframe} candles`}
 								actions={
 									<div className="flex items-center gap-0.5 rounded-lg border border-border/80 p-0.5">
 										{TIMEFRAMES.map((option) => (

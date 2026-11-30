@@ -1,24 +1,38 @@
 import { create } from "zustand";
 import {
+	ApiError,
 	cancelOrder as apiCancelOrder,
+	createAccount as apiCreateAccount,
 	createBot as apiCreateBot,
+	login as apiLogin,
+	logout as apiLogout,
+	moveCash as apiMoveCash,
 	placeOrder as apiPlaceOrder,
+	register as apiRegister,
 	toggleBot as apiToggleBot,
 	type ConnectionStatus,
 	connectStream,
+	disconnectStream,
+	fetchMe,
 	fetchSnapshot,
+	getAuthToken,
 	mapAccount,
 	mapBot,
+	mapCash,
 	mapMarket,
 	mapOrder,
 	mapPositions,
 	mapTrade,
 	type Snapshot,
+	setAuthToken,
 	tradeActivity,
 } from "@/lib/market/api";
+import { fmtMoney } from "@/lib/market/format";
 import type {
 	Account,
 	Activity,
+	AuthPayload,
+	CashEntry,
 	NewOrder,
 	NewStrategy,
 	Order,
@@ -26,7 +40,11 @@ import type {
 	Quote,
 	Strategy,
 	Trade,
+	User,
 } from "@/lib/market/types";
+
+const TOKEN_KEY = "meridian.auth.token";
+const BOT_KIND = "Bot sleeve";
 
 export const EMPTY_ACCOUNT: Account = {
 	id: "",
@@ -41,8 +59,6 @@ export const EMPTY_ACCOUNT: Account = {
 	realizedPnl: 0,
 };
 
-const BOT_KIND = "Bot sleeve";
-
 interface MarketStore {
 	quotes: Record<string, Quote>;
 	accounts: Account[];
@@ -53,11 +69,30 @@ interface MarketStore {
 	strategies: Strategy[];
 	activity: Activity[];
 	trades: Trade[];
+	cash: CashEntry[];
 	connection: ConnectionStatus;
 	latency: number;
 	lastTick: number;
 	hydrated: boolean;
 	error: string | null;
+	user: User | null;
+	token: string | null;
+	authReady: boolean;
+	bootstrapAuth: () => Promise<void>;
+	login: (email: string, password: string) => Promise<void>;
+	register: (input: {
+		email: string;
+		password: string;
+		displayName: string;
+	}) => Promise<void>;
+	logout: () => Promise<void>;
+	setupAccount: (input: {
+		name: string;
+		startingBalance: number;
+		kind: string;
+	}) => Promise<void>;
+	deposit: (amount: number) => Promise<void>;
+	withdraw: (amount: number) => Promise<void>;
 	setActiveAccount: (id: string) => void;
 	applySnapshot: (snapshot: Snapshot) => void;
 	setConnection: (status: ConnectionStatus) => void;
@@ -126,6 +161,7 @@ function buildSnapshotState(snapshot: Snapshot, current: MarketStore) {
 		.sort((a, b) => b.createdAt - a.createdAt);
 	const strategies = snapshot.bots.map((bot) => mapBot(bot, quotes));
 	const trades = snapshot.trades.map(mapTrade);
+	const cash = (snapshot.cash ?? []).map(mapCash);
 	const locals = current.activity.filter(
 		(item) => !item.id.startsWith("trade-"),
 	);
@@ -139,6 +175,7 @@ function buildSnapshotState(snapshot: Snapshot, current: MarketStore) {
 		orders,
 		strategies,
 		trades,
+		cash,
 		activity: mergeActivity(locals, trades),
 		lastTick: Date.now(),
 		hydrated: true,
@@ -146,10 +183,11 @@ function buildSnapshotState(snapshot: Snapshot, current: MarketStore) {
 }
 
 let started = false;
+let bootStarted = false;
 
-/** Open the engine feed exactly once per page load. */
+/** Open the engine feed exactly once per signed-in session. */
 export function startMarketStream() {
-	if (started) return;
+	if (started || !getAuthToken()) return;
 	started = true;
 
 	connectStream({
@@ -158,6 +196,57 @@ export function startMarketStream() {
 	});
 
 	void useMarketStore.getState().refresh();
+}
+
+export function stopMarketStream() {
+	started = false;
+	disconnectStream();
+}
+
+function persistToken(token: string | null) {
+	setAuthToken(token);
+	if (token) {
+		localStorage.setItem(TOKEN_KEY, token);
+	} else {
+		localStorage.removeItem(TOKEN_KEY);
+	}
+}
+
+function authState(payload: AuthPayload) {
+	persistToken(payload.token);
+	return {
+		user: payload.user,
+		token: payload.token,
+		accounts: payload.accounts,
+		activeAccountId: payload.accounts[0]?.id ?? "",
+		positions: [],
+		allPositions: [],
+		orders: [],
+		cash: [],
+		authReady: true,
+	};
+}
+
+function signedOutState() {
+	return {
+		user: null,
+		token: null,
+		accounts: [],
+		activeAccountId: "",
+		positions: [],
+		allPositions: [],
+		orders: [],
+		strategies: [],
+		activity: [],
+		trades: [],
+		cash: [],
+		quotes: {},
+		connection: "connecting" as ConnectionStatus,
+		latency: 18,
+		hydrated: false,
+		error: null,
+		authReady: true,
+	};
 }
 
 export const useMarketStore = create<MarketStore>((set, get) => ({
@@ -170,11 +259,81 @@ export const useMarketStore = create<MarketStore>((set, get) => ({
 	strategies: [],
 	activity: [],
 	trades: [],
+	cash: [],
 	connection: "connecting",
 	latency: 18,
 	lastTick: Date.now(),
 	hydrated: false,
 	error: null,
+	user: null,
+	token: null,
+	authReady: false,
+
+	bootstrapAuth: async () => {
+		if (bootStarted) return;
+		bootStarted = true;
+		const token = localStorage.getItem(TOKEN_KEY);
+		if (!token) {
+			set({ authReady: true });
+			return;
+		}
+		setAuthToken(token);
+		try {
+			const me = await fetchMe();
+			set({
+				user: me.user,
+				token,
+				accounts: me.accounts,
+				activeAccountId: me.accounts[0]?.id ?? "",
+				authReady: true,
+			});
+			void get().refresh();
+		} catch {
+			persistToken(null);
+			set({ authReady: true });
+		}
+	},
+
+	login: async (email, password) => {
+		const payload = await apiLogin(email, password);
+		set(authState(payload));
+		void get().refresh();
+	},
+
+	register: async (input) => {
+		const payload = await apiRegister(input);
+		set(authState(payload));
+	},
+
+	logout: async () => {
+		try {
+			await apiLogout();
+		} catch {
+			// The local session is cleared even if the server is unreachable.
+		}
+		persistToken(null);
+		stopMarketStream();
+		set(signedOutState());
+	},
+
+	setupAccount: async (input) => {
+		const account = await apiCreateAccount(input);
+		set((state) => ({
+			accounts: [account, ...state.accounts],
+			activeAccountId: account.id,
+			positions: [],
+			allPositions: [],
+		}));
+		await get().refresh();
+	},
+
+	deposit: async (amount) => {
+		await moveCash(get, set, amount, "deposit");
+	},
+
+	withdraw: async (amount) => {
+		await moveCash(get, set, amount, "withdraw");
+	},
 
 	setActiveAccount: (id) => {
 		const state = get();
@@ -195,6 +354,7 @@ export const useMarketStore = create<MarketStore>((set, get) => ({
 	setConnection: (status) => set({ connection: status }),
 
 	refresh: async () => {
+		if (!getAuthToken()) return;
 		const startedAt = performance.now();
 		try {
 			const snapshot = await fetchSnapshot();
@@ -206,6 +366,12 @@ export const useMarketStore = create<MarketStore>((set, get) => ({
 				error: null,
 			}));
 		} catch (error) {
+			if (error instanceof ApiError && error.status === 401) {
+				persistToken(null);
+				stopMarketStream();
+				set(signedOutState());
+				return;
+			}
 			set({
 				connection: "offline",
 				error:
@@ -303,3 +469,42 @@ export const useMarketStore = create<MarketStore>((set, get) => ({
 		void get().refresh();
 	},
 }));
+
+async function moveCash(
+	get: () => MarketStore,
+	set: (
+		partial:
+			| Partial<MarketStore>
+			| ((state: MarketStore) => Partial<MarketStore>),
+	) => void,
+	amount: number,
+	kind: "deposit" | "withdraw",
+) {
+	const state = get();
+	const account = state.accounts.find(
+		(item) => item.id === state.activeAccountId,
+	);
+	if (!account) throw new Error("Choose an account first.");
+	if (!Number.isFinite(amount) || amount <= 0) {
+		throw new Error("Enter an amount greater than zero.");
+	}
+	const result = await apiMoveCash(account.id, kind, amount);
+	set((current) => ({
+		accounts: current.accounts.map((item) =>
+			item.id === result.account.id ? result.account : item,
+		),
+		cash: [
+			result.transaction,
+			...current.cash.filter((item) => item.id !== result.transaction.id),
+		],
+		activity: [
+			notice(
+				"system",
+				kind === "deposit" ? "Deposit complete" : "Withdrawal complete",
+				`${kind === "deposit" ? "+" : "-"}${fmtMoney(amount)} · ${account.name}`,
+			),
+			...current.activity,
+		].slice(0, 40),
+	}));
+	void get().refresh();
+}

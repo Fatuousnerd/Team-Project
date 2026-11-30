@@ -93,6 +93,32 @@ export interface Account {
 	realizedPnl: number;
 }
 
+export interface User {
+	id: string;
+	email: string;
+	displayName: string;
+	createdAt: number;
+}
+
+export interface CashEntry {
+	id: string;
+	accountId: string;
+	kind: "deposit" | "withdrawal";
+	amount: number;
+	at: number;
+}
+
+export interface AuthPayload {
+	token: string;
+	user: User;
+	accounts: Account[];
+}
+
+export interface CashResult {
+	account: Account;
+	transaction: CashEntry;
+}
+
 export type StrategyStatus = "running" | "paused";
 
 export type BotStrategy =

@@ -1,9 +1,14 @@
 use std::sync::{Arc, RwLock};
 
+use chrono::Utc;
+
 use crate::bots::BotRunner;
 use crate::candles::CandleStore;
+use crate::db::Db;
+use crate::error::AppResult;
 use crate::market::MockMarket;
 use crate::model::TradingEngine;
+use crate::types::{CashTransaction, OrderStatus};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -15,10 +20,14 @@ pub struct AppState {
     pub candles: Arc<RwLock<CandleStore>>,
     /// Automated paper traders and their accounts.
     pub bots: Arc<RwLock<BotRunner>>,
+    /// Local Supabase Postgres handle.
+    pub db: Db,
+    /// Deposit/withdrawal history for all user accounts.
+    pub cash: Arc<RwLock<Vec<CashTransaction>>>,
 }
 
 impl AppState {
-    pub fn new() -> Self {
+    pub fn new(db: Db) -> Self {
         let engine = Arc::new(TradingEngine::new());
         let market = engine.market.clone();
         let candles = {
@@ -30,21 +39,50 @@ impl AppState {
             market,
             candles,
             bots: Arc::new(RwLock::new(BotRunner::default())),
+            db,
+            cash: Arc::new(RwLock::new(Vec::new())),
         }
     }
 
-    /// Create the default bot sleeves. Call after `seed_accounts` so the demo
-    /// accounts keep their names.
+    /// Restore users' accounts, positions, order history, fills, and cash
+    /// movements from Postgres. Working orders are cancelled because the
+    /// matching book itself is ephemeral.
+    pub async fn hydrate(&self) -> AppResult<()> {
+        for account in self.db.load_accounts().await? {
+            self.engine.upsert_account(account);
+        }
+
+        let mut orders = self.db.load_orders().await?;
+        for order in &mut orders {
+            if matches!(
+                order.status,
+                OrderStatus::Pending | OrderStatus::Open | OrderStatus::PartiallyFilled
+            ) {
+                order.status = OrderStatus::Cancelled;
+                order.updated_at = Utc::now();
+                self.db.persist_order(order).await?;
+            }
+            self.engine.restore_order(order.clone());
+        }
+
+        let mut trades = self.db.load_trades(1_000).await?;
+        trades.reverse();
+        self.engine.restore_trades(trades);
+
+        *self.cash.write().unwrap() = self.db.load_cash(500).await?;
+        Ok(())
+    }
+
+    /// Seed the demo login when the database is empty.
+    pub async fn seed_demo(&self) -> AppResult<()> {
+        self.db.seed_demo(&self.engine).await
+    }
+
+    /// Create the default bot sleeves.
     pub fn seed_bots(&self) {
         let mut bots = self.bots.write().unwrap();
         if bots.bots.is_empty() {
             *bots = BotRunner::new(&self.engine);
         }
-    }
-}
-
-impl Default for AppState {
-    fn default() -> Self {
-        Self::new()
     }
 }

@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use trading_bot_logic::db::Db;
 use trading_bot_logic::server;
 use trading_bot_logic::AppState;
 
@@ -11,8 +12,22 @@ async fn main() {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
-    let state = Arc::new(AppState::new());
-    state.engine.seed_accounts();
+    let database_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@127.0.0.1:54322/postgres".to_string());
+    let db = connect_database(&database_url).await;
+    db.migrate()
+        .await
+        .expect("could not apply the Supabase schema");
+
+    let state = Arc::new(AppState::new(db));
+    state
+        .hydrate()
+        .await
+        .expect("could not restore accounts from Postgres");
+    state
+        .seed_demo()
+        .await
+        .expect("could not seed the demo account");
     state.seed_bots();
 
     // Prime the books and account equity before the first request.
@@ -53,4 +68,33 @@ async fn main() {
 
     let addr: SocketAddr = "0.0.0.0:3001".parse().expect("valid socket address");
     server::run(state, addr).await;
+}
+
+/// Wait briefly for the Docker database on a cold start, then give up with a
+/// message that points at the compose command.
+async fn connect_database(url: &str) -> Db {
+    for attempt in 0..30 {
+        match Db::connect(url).await {
+            Ok(db) => {
+                tracing::info!("connected to local Supabase Postgres");
+                return db;
+            }
+            Err(error) => {
+                if attempt == 29 {
+                    panic!(
+                        "could not reach Postgres at {url}. Start it with \
+                         `docker compose -f supabase/docker-compose.yml up -d` ({error:?})"
+                    );
+                }
+                if attempt == 0 {
+                    tracing::warn!(
+                        "waiting for local Supabase Postgres at {url}; start it with \
+                         `docker compose -f supabase/docker-compose.yml up -d`"
+                    );
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
+    unreachable!()
 }

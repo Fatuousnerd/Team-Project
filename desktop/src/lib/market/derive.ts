@@ -113,33 +113,51 @@ function hashUnit(seed: string, index: number) {
 
 /**
  * A smooth, deterministic equity curve anchored to the account's real equity
- * and day P&L. The shape is decorative; the endpoints are not.
+ * and day P&L. The shape is a seeded Brownian bridge, so it meanders like a
+ * real track record instead of repeating a sine ripple. Endpoints are real.
  */
 export function makeEquityCurve(
 	range: EquityRange,
 	account: Account,
+	benchmarkPct = 0,
 ): EquityPoint[] {
 	const end = account.equity || account.balance;
 	const start = Math.max(1, end - account.dayPnl);
 	const config = CURVE_CONFIG[range];
 	const now = Date.now();
 	const change = end - start;
-	const envelope = Math.max(Math.abs(change), end * 0.002) * config.wobble;
+	const amplitude = Math.max(Math.abs(change), end * 0.003) * config.wobble;
+	const seed = `${range}:${account.id}`;
+
+	const walk = (salt: string) => {
+		const steps: number[] = [];
+		let acc = 0;
+		for (let index = 0; index < config.points; index += 1) {
+			acc += hashUnit(`${seed}:${salt}`, index) - 0.5;
+			steps.push(acc);
+		}
+		const last = steps[config.points - 1] || 1;
+		const bridge = steps.map(
+			(value, index) => value - (index / (config.points - 1)) * last,
+		);
+		const maxAbs = Math.max(...bridge.map((value) => Math.abs(value)), 1e-9);
+		return bridge.map((value) => value / maxAbs);
+	};
+
+	const portfolioBridge = walk("portfolio");
+	const benchmarkBridge = walk("benchmark");
+	const benchmarkEnd = start * (1 + benchmarkPct / 100);
+	const benchmarkChange = benchmarkEnd - start;
 
 	return Array.from({ length: config.points }, (_, index) => {
 		const t = index / (config.points - 1);
-		const trend = start + change * t;
-		const ripple = Math.sin(Math.PI * t) * envelope;
-		const value =
-			index === config.points - 1
-				? end
-				: trend + ripple * (hashUnit(range, index) - 0.5) * 2;
-		const benchmarkTrend = start + change * 0.6 * t;
-		const benchmark =
-			index === config.points - 1
-				? start + change * 0.6
-				: benchmarkTrend +
-					ripple * 0.55 * (hashUnit(`${range}:benchmark`, index) - 0.5) * 2;
+		const last = index === config.points - 1;
+		const value = last
+			? end
+			: start + change * t + amplitude * portfolioBridge[index];
+		const benchmark = last
+			? benchmarkEnd
+			: start + benchmarkChange * t + amplitude * 0.4 * benchmarkBridge[index];
 		return {
 			time: now - (config.points - 1 - index) * config.stepMs,
 			value,

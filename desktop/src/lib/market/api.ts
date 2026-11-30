@@ -2,8 +2,11 @@ import { fmtPrice, fmtQty } from "@/lib/market/format";
 import type {
 	Account,
 	Activity,
+	AuthPayload,
 	BotStrategy,
 	Candle,
+	CashEntry,
+	CashResult,
 	DepthLevel,
 	EquityPoint,
 	MarketType,
@@ -15,6 +18,7 @@ import type {
 	Quote,
 	Strategy,
 	Trade,
+	User,
 } from "@/lib/market/types";
 
 const BASE = (
@@ -24,7 +28,58 @@ const BASE = (
 
 const WS_BASE = BASE.replace(/^http/, "ws");
 
+let authToken: string | null = null;
+
+export function setAuthToken(token: string | null) {
+	authToken = token;
+}
+
+export function getAuthToken() {
+	return authToken;
+}
+
 export type ConnectionStatus = "connecting" | "live" | "offline";
+
+export class ApiError extends Error {
+	status: number;
+
+	constructor(message: string, status: number) {
+		super(message);
+		this.name = "ApiError";
+		this.status = status;
+	}
+}
+
+interface ApiUser {
+	id: string;
+	email: string;
+	display_name: string;
+	created_at: string;
+}
+
+interface ApiAuthResponse {
+	token: string;
+	user: ApiUser;
+	accounts: ApiAccount[];
+}
+
+interface ApiMeResponse {
+	user: ApiUser;
+	accounts: ApiAccount[];
+}
+
+interface ApiCash {
+	id: string;
+	account_id: string;
+	kind: "deposit" | "withdrawal";
+	amount: number | string;
+	created_at: string;
+}
+
+interface ApiCashResponse {
+	account: ApiAccount;
+	transaction: ApiCash;
+}
 
 interface ApiMarket {
 	symbol: string;
@@ -139,6 +194,7 @@ export interface Snapshot {
 	orders: ApiOrder[];
 	trades: ApiTrade[];
 	bots: ApiBot[];
+	cash: ApiCash[];
 	ts: string;
 }
 
@@ -182,6 +238,25 @@ export function mapAccount(account: ApiAccount): Account {
 		dayPnl,
 		dayPnlPct: initial > 0 ? (dayPnl / initial) * 100 : 0,
 		realizedPnl: num(account.realized_pnl),
+	};
+}
+
+export function mapUser(user: ApiUser): User {
+	return {
+		id: user.id,
+		email: user.email,
+		displayName: user.display_name,
+		createdAt: Date.parse(user.created_at),
+	};
+}
+
+export function mapCash(entry: ApiCash): CashEntry {
+	return {
+		id: entry.id,
+		accountId: entry.account_id,
+		kind: entry.kind,
+		amount: num(entry.amount),
+		at: Date.parse(entry.created_at),
 	};
 }
 
@@ -327,12 +402,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 			signal: controller.signal,
 			headers: {
 				"Content-Type": "application/json",
+				...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
 				...(init?.headers ?? {}),
 			},
 		});
 		if (!response.ok) {
 			const body = await response.text().catch(() => "");
-			throw new Error(body || `Request failed (${response.status})`);
+			let message = body || `Request failed (${response.status})`;
+			try {
+				const parsed = JSON.parse(body) as { error?: string };
+				if (parsed.error) message = parsed.error;
+			} catch {
+				// Not JSON; keep the raw body.
+			}
+			throw new ApiError(message, response.status);
 		}
 		return (await response.json()) as T;
 	} finally {
@@ -342,6 +425,87 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function fetchSnapshot(): Promise<Snapshot> {
 	return request<Snapshot>("/snapshot");
+}
+
+export async function login(
+	email: string,
+	password: string,
+): Promise<AuthPayload> {
+	const raw = await request<ApiAuthResponse>("/auth/login", {
+		method: "POST",
+		body: JSON.stringify({ email, password }),
+	});
+	return {
+		token: raw.token,
+		user: mapUser(raw.user),
+		accounts: raw.accounts.map(mapAccount),
+	};
+}
+
+export async function register(input: {
+	email: string;
+	password: string;
+	displayName: string;
+}): Promise<AuthPayload> {
+	const raw = await request<ApiAuthResponse>("/auth/register", {
+		method: "POST",
+		body: JSON.stringify({
+			email: input.email,
+			password: input.password,
+			display_name: input.displayName,
+		}),
+	});
+	return {
+		token: raw.token,
+		user: mapUser(raw.user),
+		accounts: raw.accounts.map(mapAccount),
+	};
+}
+
+export function logout(): Promise<{ ok: boolean }> {
+	return request<{ ok: boolean }>("/auth/logout", { method: "POST" });
+}
+
+export async function fetchMe(): Promise<{
+	user: User;
+	accounts: Account[];
+}> {
+	const raw = await request<ApiMeResponse>("/auth/me");
+	return {
+		user: mapUser(raw.user),
+		accounts: raw.accounts.map(mapAccount),
+	};
+}
+
+export async function createAccount(input: {
+	name: string;
+	startingBalance: number;
+	kind: string;
+}): Promise<Account> {
+	const raw = await request<ApiAccount>("/accounts", {
+		method: "POST",
+		body: JSON.stringify({
+			name: input.name,
+			starting_balance: input.startingBalance,
+			kind: input.kind,
+		}),
+	});
+	return mapAccount(raw);
+}
+
+export async function moveCash(
+	accountId: string,
+	kind: "deposit" | "withdraw",
+	amount: number,
+): Promise<CashResult> {
+	const raw = await request<ApiCashResponse>(`/accounts/${accountId}/${kind}`, {
+		method: "POST",
+		body: JSON.stringify({ amount }),
+	});
+	return {
+		account: mapAccount(raw.account),
+		transaction: mapCash(raw.transaction),
+	};
 }
 
 export function placeOrder(input: {
@@ -436,10 +600,13 @@ let socket: WebSocket | null = null;
 let retryTimer: number | null = null;
 let retryCount = 0;
 let handlers: StreamHandlers | null = null;
+let stopped = false;
 
 function openStream() {
+	if (!authToken || stopped) return;
 	handlers?.onStatus("connecting");
-	const ws = new WebSocket(`${WS_BASE}/ws/stream`);
+	const url = `${WS_BASE}/ws/stream?token=${encodeURIComponent(authToken)}`;
+	const ws = new WebSocket(url);
 	socket = ws;
 
 	ws.onopen = () => {
@@ -461,7 +628,7 @@ function openStream() {
 	ws.onclose = () => {
 		socket = null;
 		handlers?.onStatus("offline");
-		scheduleRetry();
+		if (!stopped) scheduleRetry();
 	};
 
 	ws.onerror = () => {
@@ -470,7 +637,7 @@ function openStream() {
 }
 
 function scheduleRetry() {
-	if (retryTimer !== null) return;
+	if (retryTimer !== null || stopped) return;
 	const delay = Math.min(1_000 * 2 ** retryCount, 8_000);
 	retryCount += 1;
 	retryTimer = window.setTimeout(() => {
@@ -482,6 +649,23 @@ function scheduleRetry() {
 /** Open the live feed once. Repeated calls just replace the handlers. */
 export function connectStream(next: StreamHandlers) {
 	handlers = next;
+	stopped = false;
 	if (socket || retryTimer !== null) return;
 	openStream();
+}
+
+/** Close the feed and stop reconnecting (used on sign-out). */
+export function disconnectStream() {
+	stopped = true;
+	handlers = null;
+	if (retryTimer !== null) {
+		window.clearTimeout(retryTimer);
+		retryTimer = null;
+	}
+	if (socket) {
+		const current = socket;
+		socket = null;
+		current.close();
+	}
+	retryCount = 0;
 }

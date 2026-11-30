@@ -7,7 +7,7 @@ use uuid::Uuid;
 pub type Price = Decimal;
 pub type Quantity = Decimal;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MarketType {
     Stocks,
     Forex,
@@ -100,6 +100,9 @@ pub struct Position {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Account {
     pub id: Uuid,
+    /// Owning user for persisted accounts; `None` for bot sleeves.
+    #[serde(default)]
+    pub owner_id: Option<Uuid>,
     pub name: String,
     /// Short label shown in the UI ("Paper trading", "Bot sleeve", ...).
     pub kind: String,
@@ -112,6 +115,16 @@ pub struct Account {
     pub realized_pnl: Decimal,
     pub initial_balance: Decimal,
     pub positions: Vec<Position>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CashTransaction {
+    pub id: Uuid,
+    pub account_id: Uuid,
+    /// `deposit` or `withdrawal`.
+    pub kind: String,
+    pub amount: Decimal,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

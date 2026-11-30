@@ -21,6 +21,7 @@ import {
 	SidebarMenuItem,
 	SidebarSeparator,
 } from "@/components/ui/sidebar";
+import { initials } from "@/lib/market/format";
 import { useMarketStore } from "@/lib/market/store";
 import { cn } from "@/lib/utils";
 
@@ -47,6 +48,7 @@ const NAV_GROUPS = [
 export function AppSidebar() {
 	const { pathname } = useLocation();
 	const quotes = useMarketStore((state) => state.quotes);
+	const user = useMarketStore((state) => state.user);
 	const latency = useMarketStore((state) => state.latency);
 	const connection = useMarketStore((state) => state.connection);
 	const orders = useMarketStore((state) => state.orders);
@@ -157,12 +159,14 @@ export function AppSidebar() {
 
 				<div className="flex items-center gap-2 rounded-lg px-1 py-1 group-data-[collapsible=icon]:justify-center">
 					<div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-xs font-semibold text-secondary-foreground">
-						FT
+						{initials(user?.displayName ?? "Meridian")}
 					</div>
 					<div className="flex min-w-0 flex-col leading-tight group-data-[collapsible=icon]:hidden">
-						<span className="truncate text-xs font-medium">Fatuous</span>
+						<span className="truncate text-xs font-medium">
+							{user?.displayName ?? "Signed out"}
+						</span>
 						<span className="truncate text-[10px] text-muted-foreground">
-							Paper trader
+							{user?.email ?? "No active session"}
 						</span>
 					</div>
 				</div>

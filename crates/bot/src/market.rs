@@ -6,7 +6,7 @@
 //! generated in `f64` and rounded to `Decimal` at the API boundary.
 
 use crate::types::*;
-use chrono::Utc;
+use chrono::{Timelike, Utc};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 use rust_decimal::Decimal;
 use std::collections::{HashMap, VecDeque};
@@ -14,10 +14,16 @@ use std::f64::consts::PI;
 
 const SPARK_POINTS: usize = 40;
 
-/// Volatility per 250 ms tick. Chosen so a chart looks alive within seconds.
-const STOCK_VOL: f64 = 0.00038;
-const FOREX_VOL: f64 = 0.00007;
-const CRYPTO_VOL: f64 = 0.0013;
+/// Volatility per 250 ms tick. Chosen to resemble the asset class while still
+/// giving a demo chart visible movement over a minute.
+const STOCK_VOL: f64 = 0.00016;
+const FOREX_VOL: f64 = 0.000035;
+const CRYPTO_VOL: f64 = 0.00045;
+
+/// Pull toward each instrument's base price per tick. This is deliberately
+/// weak (about a six-hour half-life) so intraday trends can run, while very
+/// long demo sessions stay in a believable range.
+const REVERSION: f64 = 0.00003;
 
 #[derive(Debug, Clone)]
 pub struct Instrument {
@@ -166,6 +172,8 @@ struct InstrumentState {
     volume: f64,
     tick_volume: f64,
     spark: VecDeque<f64>,
+    /// Normalized volatility state (GARCH-like clustering).
+    variance: f64,
 }
 
 impl InstrumentState {
@@ -178,6 +186,7 @@ impl InstrumentState {
             volume: 0.0,
             tick_volume: 0.0,
             spark,
+            variance: 1.0,
         }
     }
 }
@@ -285,31 +294,48 @@ impl MockMarket {
                 continue;
             };
 
-            // Gentle Ornstein-Uhlenbeck pull toward the instrument's base so
-            // random drift stays bounded over a long-running demo session.
+            // Volatility clusters: quiet stretches are followed by bursts,
+            // which keeps the tape from looking like uniform white noise.
+            let vol_mult = state.variance.sqrt().clamp(0.55, 2.4);
+
             let deviation = (state.price - instrument.base_price) / instrument.base_price;
-            let reversion = -deviation * 6e-4;
+            let reversion = -deviation * REVERSION;
 
             let idio = normal(&mut self.rng);
-            let mut ret = instrument.beta * self.market_factor * instrument.volatility
-                + idio * instrument.volatility * scale
-                + self.regime_drift * instrument.beta * instrument.volatility * 0.35
+            let mut ret = instrument.beta * self.market_factor * instrument.volatility * vol_mult
+                + idio * instrument.volatility * scale * vol_mult
+                + self.regime_drift * instrument.beta * instrument.volatility * 0.03
                 + reversion;
 
             // Rare gaps keep the tape from looking too smooth.
-            if self.rng.gen::<f64>() < 0.0006 {
-                let jump = self.rng.gen_range(0.002..0.012);
+            if self.rng.gen::<f64>() < 0.00015 {
+                let jump = self.rng.gen_range(0.001..0.008)
+                    * match instrument.market {
+                        MarketType::Stocks => 1.0,
+                        MarketType::Forex => 0.25,
+                        MarketType::Crypto => 1.6,
+                    };
                 ret += if self.rng.gen::<bool>() { jump } else { -jump };
             }
 
             state.price = (state.price * (1.0 + ret)).max(instrument.tick_size);
             state.high = state.high.max(state.price);
             state.low = state.low.min(state.price);
+
+            let normalized = (ret / (instrument.volatility * vol_mult)).clamp(-8.0, 8.0);
+            state.variance =
+                (state.variance * 0.985 + normalized * normalized * 0.015).clamp(0.25, 5.0);
+
+            let session = match instrument.market {
+                MarketType::Stocks => session_volume_multiplier(),
+                MarketType::Forex | MarketType::Crypto => 1.0,
+            };
             state.tick_volume = match instrument.market {
                 MarketType::Stocks => self.rng.gen_range(40.0..1_200.0),
                 MarketType::Forex => self.rng.gen_range(20_000.0..400_000.0),
                 MarketType::Crypto => self.rng.gen_range(0.2..60.0),
-            } * (0.4 + (ret.abs() / instrument.volatility).min(4.0));
+            } * (0.4 + (ret.abs() / instrument.volatility).min(4.0))
+                * session;
             state.volume += state.tick_volume;
             state.spark.push_back(state.price);
             if state.spark.len() > SPARK_POINTS {
@@ -395,6 +421,16 @@ fn seed_from_env() -> u64 {
         .unwrap_or(42)
 }
 
+/// Crude U-shaped intraday activity profile for stock volume.
+fn session_volume_multiplier() -> f64 {
+    match Utc::now().hour() {
+        13..=20 => 1.35,
+        7..=12 => 1.15,
+        21..=23 => 0.85,
+        _ => 0.65,
+    }
+}
+
 fn normal(rng: &mut StdRng) -> f64 {
     // Box-Muller. Guard the log against zero.
     let u1: f64 = rng.gen::<f64>().max(1e-9);
@@ -471,5 +507,44 @@ mod tests {
                 instrument.symbol.0
             );
         }
+    }
+
+    #[test]
+    fn one_minute_moves_look_like_their_asset_class() {
+        use MarketType::{Crypto, Forex, Stocks};
+
+        let mut market = MockMarket::with_seed(23);
+        let mut moves: HashMap<MarketType, Vec<f64>> = HashMap::new();
+        let mut previous: HashMap<String, f64> = market
+            .list()
+            .into_iter()
+            .map(|quote| (quote.symbol.0, quote.last_price.to_f64().unwrap()))
+            .collect();
+
+        for _ in 0..30 {
+            for _ in 0..240 {
+                market.tick();
+            }
+            for quote in market.list() {
+                let price = quote.last_price.to_f64().unwrap();
+                if let Some(start) = previous.insert(quote.symbol.0.clone(), price) {
+                    moves
+                        .entry(quote.market)
+                        .or_default()
+                        .push((price / start).ln().abs());
+                }
+            }
+        }
+
+        let percentile = |market_type: MarketType, p: f64| {
+            let mut values = moves.get(&market_type).cloned().unwrap_or_default();
+            values.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let index = ((values.len() as f64 - 1.0) * p).round() as usize;
+            values[index]
+        };
+
+        assert!(percentile(Stocks, 0.9) < 0.012, "stocks move too much");
+        assert!(percentile(Forex, 0.9) < 0.004, "FX moves too much");
+        assert!(percentile(Crypto, 0.9) < 0.025, "crypto moves too much");
     }
 }

@@ -47,9 +47,16 @@ export default function Dashboard() {
 
 	const stats = portfolioStats(account, positions, quotes);
 	const stratStats = strategyStats(strategies);
+	const benchmarkPct = useMemo(() => {
+		const list = Object.values(quotes);
+		if (list.length === 0) return 0;
+		return (
+			list.reduce((sum, quote) => sum + quoteChange(quote), 0) / list.length
+		);
+	}, [quotes]);
 	const curve = useMemo(
-		() => makeEquityCurve(range, account),
-		[range, account],
+		() => makeEquityCurve(range, account, benchmarkPct),
+		[range, account, benchmarkPct],
 	);
 	const equitySpark = useMemo(() => curve.map((point) => point.value), [curve]);
 
@@ -152,7 +159,11 @@ export default function Dashboard() {
 								</span>
 							</div>
 						</div>
-						<EquityChart range={range} account={account} />
+						<EquityChart
+							range={range}
+							account={account}
+							benchmarkPct={benchmarkPct}
+						/>
 					</CardContent>
 				</Card>
 

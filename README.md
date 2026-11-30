@@ -2,28 +2,37 @@
 
 A paper-trading terminal for a school demo. A Rust engine simulates a live
 market and runs a handful of automated strategies; a Tauri + React desktop app
-streams that engine and lets you trade against it. No real money, no broker,
-no API keys.
+streams that engine, signs users in, and keeps their paper accounts in a local
+Supabase database. No real money, no broker, no cloud services.
 
 ## What runs
 
 - `crates/bot` — the trading engine and HTTP/WebSocket API. Owns the market
-  simulation, order books, accounts, candles, and bot runner.
+  simulation, order books, accounts, candles, bot runner, authentication, and
+  persistence.
 - `desktop` — the Tauri v2 desktop terminal. A pure client of `crates/bot`.
+- `supabase` — Docker Compose service and schema for the local Supabase
+  Postgres database.
 - `crates/system1` — an optional local Ollama decision layer, not part of the
   live tick loop yet. See [crates/system1/README.md](crates/system1/README.md).
 - `mobile` — mobile client workspace (placeholder).
 
 ## Quick start
 
-Run the engine first:
+1. Start the local database (Docker must be running):
+
+```sh
+docker compose -f supabase/docker-compose.yml up -d
+```
+
+2. Run the engine:
 
 ```sh
 cargo run -p bot
 # REST + WebSocket on http://localhost:3001
 ```
 
-Then the terminal:
+3. Run the terminal:
 
 ```sh
 cd desktop
@@ -32,19 +41,32 @@ bun dev      # browser preview at http://localhost:1420
 bun start    # Tauri window
 ```
 
-The terminal connects to `http://localhost:3001` by default. Override it with
-`VITE_API_URL` when the engine runs elsewhere.
+The engine applies the schema on startup, seeds a demo login, and restores any
+existing accounts. The terminal defaults to `http://localhost:3001`; override
+with `VITE_API_URL` and `DATABASE_URL` when needed.
 
-If the engine is not running the UI shows an offline connection pill and keeps
-retrying, so the shell is still explorable.
+## Signing in
+
+On an empty database the engine creates one demo account:
+
+```text
+demo@meridian.local / meridian
+```
+
+You can also create a new account from the login screen. New users choose a
+paper or margin account and a starting cash balance. The session token is stored
+locally and stays valid across restarts.
 
 ## What the demo shows
 
 - 44 instruments across stocks, forex, and crypto, with correlated moves,
-  changing volatility regimes, live candles, and a two-sided order book.
-- Three funded paper accounts for manual trading.
+  volatility clustering, changing volatility regimes, live OHLC candles, and a
+  two-sided order book.
+- Per-user paper accounts with cash deposits and withdrawals that persist in
+  Postgres.
 - Six bot sleeves with different styles: momentum, mean reversion, breakout,
   noise/scalping, FX carry, and a two-sided market maker.
 - Live fills, positions, P&L, equity, order history, and an activity feed.
 
-Everything is simulated. Prices are not investment data.
+Everything is simulated and stored on this machine. Prices are not investment
+data.

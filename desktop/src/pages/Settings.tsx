@@ -1,7 +1,9 @@
-import { Check, Monitor, Moon, Sun } from "lucide-react";
+import { Check, LogOut, Monitor, Moon, Plus, Sun } from "lucide-react";
 import { useState } from "react";
+import { useNavigate } from "react-router";
 import { Page } from "@/components/app/page";
 import { PageHeader, SectionHeader } from "@/components/app/primitives";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
@@ -14,6 +16,8 @@ import {
 import { Switch } from "@/components/ui/switch";
 import type { ThemeMode } from "@/config/Types/app.types";
 import { useTheme } from "@/hooks/useTheme";
+import { fmtMoney, initials } from "@/lib/market/format";
+import { useMarketStore } from "@/lib/market/store";
 import { cn } from "@/lib/utils";
 
 function SettingRow({
@@ -63,6 +67,10 @@ const THEMES: Array<{
 
 export default function Settings() {
 	const { theme, setTheme } = useTheme();
+	const navigate = useNavigate();
+	const user = useMarketStore((state) => state.user);
+	const accounts = useMarketStore((state) => state.accounts);
+	const logout = useMarketStore((state) => state.logout);
 	const [orderType, setOrderType] = useState("Market");
 	const [defaultQty, setDefaultQty] = useState("10");
 	const [confirmOrders, setConfirmOrders] = useState(true);
@@ -71,12 +79,78 @@ export default function Settings() {
 	const [notifyAlerts, setNotifyAlerts] = useState(true);
 	const [notifyBots, setNotifyBots] = useState(false);
 
+	const totalEquity = accounts.reduce(
+		(sum, account) => sum + account.equity,
+		0,
+	);
+
 	return (
 		<Page className="max-w-4xl">
 			<PageHeader
 				title="Settings"
-				description="Terminal preferences for this desktop install. Everything stays local."
+				description="Terminal preferences and your local account."
 			/>
+
+			<Card>
+				<CardHeader>
+					<SectionHeader
+						title="Profile"
+						description="Signed in to the local desk database."
+						actions={
+							<Button
+								variant="outline"
+								size="sm"
+								onClick={() => navigate("/setup")}
+							>
+								<Plus className="size-3.5" />
+								Add account
+							</Button>
+						}
+					/>
+				</CardHeader>
+				<CardContent className="flex flex-col gap-3">
+					<div className="flex items-center gap-3">
+						<div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-secondary text-xs font-semibold text-secondary-foreground">
+							{initials(user?.displayName ?? "Meridian")}
+						</div>
+						<div className="flex min-w-0 flex-col gap-0.5">
+							<span className="truncate text-xs font-medium">
+								{user?.displayName ?? "Signed out"}
+							</span>
+							<span className="truncate text-[11px] text-muted-foreground">
+								{user?.email ?? "No active session"}
+							</span>
+						</div>
+						<Button
+							variant="outline"
+							size="sm"
+							className="ms-auto"
+							onClick={() =>
+								void logout().then(() => navigate("/login", { replace: true }))
+							}
+						>
+							<LogOut className="size-3.5" />
+							Sign out
+						</Button>
+					</div>
+					<div className="grid grid-cols-2 divide-x divide-border/70 rounded-lg border border-border/70">
+						<div className="flex flex-col gap-0.5 px-3 py-2">
+							<span className="text-[10px] text-muted-foreground">
+								Accounts
+							</span>
+							<span className="num text-xs font-medium">{accounts.length}</span>
+						</div>
+						<div className="flex flex-col gap-0.5 px-3 py-2">
+							<span className="text-[10px] text-muted-foreground">
+								Total equity
+							</span>
+							<span className="num text-xs font-medium">
+								{fmtMoney(totalEquity, { whole: true })}
+							</span>
+						</div>
+					</div>
+				</CardContent>
+			</Card>
 
 			<Card>
 				<CardHeader>

@@ -18,11 +18,16 @@ const AXIS_TICK = { fill: "var(--muted-foreground)", fontSize: 11 };
 export function EquityChart({
 	range,
 	account,
+	benchmarkPct,
 }: {
 	range: EquityRange;
 	account: Account;
+	benchmarkPct: number;
 }) {
-	const data = useMemo(() => makeEquityCurve(range, account), [range, account]);
+	const data = useMemo(
+		() => makeEquityCurve(range, account, benchmarkPct),
+		[range, account, benchmarkPct],
+	);
 	const { min, max } = useMemo(() => {
 		const values = data.flatMap((point) => [point.value, point.benchmark]);
 		const low = Math.min(...values);
