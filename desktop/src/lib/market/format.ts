@@ -1,4 +1,4 @@
-import type { MarketType } from "@/lib/mock/types";
+import type { MarketType } from "@/lib/market/types";
 
 const usd = new Intl.NumberFormat("en-US", {
 	style: "currency",

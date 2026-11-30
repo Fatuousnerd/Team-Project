@@ -13,16 +13,16 @@ import {
 } from "@/components/app/primitives";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
-import { positionStats, quoteChange } from "@/lib/mock/derive";
+import { positionStats, quoteChange } from "@/lib/market/derive";
 import {
 	fmtCompact,
 	fmtMoney,
 	fmtPct,
 	fmtPrice,
 	fmtQty,
-} from "@/lib/mock/format";
-import { useMarketStore } from "@/lib/mock/market-store";
-import { TIMEFRAMES, type Timeframe } from "@/lib/mock/types";
+} from "@/lib/market/format";
+import { useMarketStore } from "@/lib/market/store";
+import { TIMEFRAMES, type Timeframe } from "@/lib/market/types";
 import { cn } from "@/lib/utils";
 
 export default function SymbolPage() {
@@ -35,7 +35,7 @@ export default function SymbolPage() {
 			? state.positions.find((item) => item.symbol === symbol.toUpperCase())
 			: undefined,
 	);
-	const [timeframe, setTimeframe] = useState<Timeframe>("1D");
+	const [timeframe, setTimeframe] = useState<Timeframe>("1m");
 
 	if (!quote) {
 		return (
@@ -140,7 +140,7 @@ export default function SymbolPage() {
 						<CardHeader>
 							<SectionHeader
 								title="Price chart"
-								description={`${quote.market} · simulated OHLC series`}
+								description={`${quote.market} · intraday price action`}
 								actions={
 									<div className="flex items-center gap-0.5 rounded-lg border border-border/80 p-0.5">
 										{TIMEFRAMES.map((option) => (
@@ -221,10 +221,7 @@ export default function SymbolPage() {
 			<div className="grid gap-3 lg:grid-cols-2">
 				<Card className="gap-0">
 					<CardHeader>
-						<SectionHeader
-							title="Order book"
-							description="Simulated top of book"
-						/>
+						<SectionHeader title="Order book" description="Live top of book" />
 					</CardHeader>
 					<CardContent className="px-0 pb-3">
 						<OrderBook quote={quote} />

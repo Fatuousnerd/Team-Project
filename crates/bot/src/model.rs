@@ -1,11 +1,15 @@
 use crate::error::AppResult;
-use crate::market::MockMarket;
+use crate::market::{round, MockMarket};
 use crate::types::*;
 use chrono::Utc;
+use rand::{rngs::StdRng, Rng, SeedableRng};
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
 use uuid::Uuid;
+
+/// Number of synthetic levels posted on each side of every book.
+const DEPTH_LEVELS: usize = 8;
 
 /// A single-symbol order book with FIFO price-level matching.
 ///
@@ -58,7 +62,7 @@ impl OrderBook {
             levels.keys().next().copied()?
         };
         let order = levels.get_mut(&key).unwrap().remove(0);
-        if levels.get(&key).map_or(false, |l| l.is_empty()) {
+        if levels.get(&key).is_some_and(|l| l.is_empty()) {
             levels.remove(&key);
         }
         Some((key, order))
@@ -288,6 +292,9 @@ impl OrderBook {
 
         order.status = if order.filled_quantity >= order.quantity {
             OrderStatus::Filled
+        } else if order.order_type == OrderType::Market {
+            // Market orders never rest; an unfilled remainder is cancelled.
+            OrderStatus::Cancelled
         } else if order.filled_quantity > Decimal::ZERO {
             OrderStatus::PartiallyFilled
         } else {
@@ -297,6 +304,65 @@ impl OrderBook {
         self.orders.insert(order.id, order.clone());
 
         Ok(trades)
+    }
+
+    /// Remove every order owned by `account_id` from the book and its history.
+    pub fn clear_account(&mut self, account_id: Uuid) {
+        clear_levels(&mut self.bids, account_id);
+        clear_levels(&mut self.asks, account_id);
+        self.orders
+            .retain(|_, order| order.account_id != account_id);
+    }
+
+    /// Cancel working orders for an account, keeping the history.
+    pub fn clear_open_orders_for_account(&mut self, account_id: Uuid) {
+        let working: Vec<Uuid> = self
+            .orders
+            .values()
+            .filter(|order| {
+                order.account_id == account_id
+                    && matches!(
+                        order.status,
+                        OrderStatus::Open | OrderStatus::PartiallyFilled | OrderStatus::Pending
+                    )
+            })
+            .map(|order| order.id)
+            .collect();
+        for id in working {
+            let _ = self.cancel_order(&id);
+        }
+    }
+
+    /// Aggregate resting quantity by price, best price first.
+    pub fn depth(&self, side: OrderSide, limit: usize) -> Vec<DepthLevel> {
+        let mut levels: Vec<DepthLevel> = match side {
+            OrderSide::Buy => self
+                .bids
+                .iter()
+                .rev()
+                .map(|(price, orders)| DepthLevel {
+                    price: *price,
+                    quantity: orders
+                        .iter()
+                        .map(|order| order.quantity - order.filled_quantity)
+                        .sum(),
+                })
+                .collect(),
+            OrderSide::Sell => self
+                .asks
+                .iter()
+                .map(|(price, orders)| DepthLevel {
+                    price: *price,
+                    quantity: orders
+                        .iter()
+                        .map(|order| order.quantity - order.filled_quantity)
+                        .sum(),
+                })
+                .collect(),
+        };
+        levels.retain(|level| level.quantity > Decimal::ZERO);
+        levels.truncate(limit);
+        levels
     }
 
     pub fn cancel_order(&mut self, id: &Uuid) -> AppResult<()> {
@@ -346,12 +412,50 @@ impl OrderBook {
     }
 }
 
+fn clear_levels(levels: &mut BTreeMap<Price, Vec<Order>>, account_id: Uuid) {
+    levels.retain(|_, orders| {
+        orders.retain(|order| order.account_id != account_id);
+        !orders.is_empty()
+    });
+}
+
+fn insert_liquidity(
+    book: &mut OrderBook,
+    account_id: Uuid,
+    side: OrderSide,
+    price: Price,
+    quantity: Quantity,
+) {
+    let now = Utc::now();
+    let order = Order {
+        id: Uuid::new_v4(),
+        account_id,
+        symbol: book.symbol.clone(),
+        side,
+        order_type: OrderType::Limit,
+        price: Some(price),
+        quantity,
+        filled_quantity: Decimal::ZERO,
+        status: OrderStatus::Open,
+        created_at: now,
+        updated_at: now,
+    };
+    match side {
+        OrderSide::Buy => book.bids.entry(price).or_default().push(order.clone()),
+        OrderSide::Sell => book.asks.entry(price).or_default().push(order.clone()),
+    }
+    book.orders.insert(order.id, order);
+}
+
 /// Top-level trading engine: market data, order books, accounts, and trade log.
 pub struct TradingEngine {
     pub market: Arc<RwLock<MockMarket>>,
     pub order_books: Arc<RwLock<HashMap<Symbol, OrderBook>>>,
     pub accounts: Arc<RwLock<HashMap<Uuid, Account>>>,
     pub trades: Arc<Mutex<Vec<Trade>>>,
+    /// Account that owns the synthetic liquidity in every book.
+    pub market_maker_id: Uuid,
+    rng: Mutex<StdRng>,
 }
 
 impl TradingEngine {
@@ -361,6 +465,8 @@ impl TradingEngine {
             order_books: Arc::new(RwLock::new(HashMap::new())),
             accounts: Arc::new(RwLock::new(HashMap::new())),
             trades: Arc::new(Mutex::new(Vec::new())),
+            market_maker_id: Uuid::new_v4(),
+            rng: Mutex::new(StdRng::seed_from_u64(7)),
         }
     }
 
@@ -369,24 +475,53 @@ impl TradingEngine {
         if !accounts.is_empty() {
             return;
         }
-        let balances = [
-            rust_decimal::Decimal::from(100_000),
-            rust_decimal::Decimal::from(250_000),
+        let seeds = [
+            ("Paper · Main", 118_450_i64, "Paper trading"),
+            ("Paper · Momentum", 38_210, "Strategy sleeve"),
+            ("Margin · Pro", 212_680, "Margin account"),
         ];
-        for (i, balance) in balances.into_iter().enumerate() {
+        for (name, balance, kind) in seeds {
+            let balance = Decimal::from(balance);
             let id = Uuid::new_v4();
             accounts.insert(
                 id,
                 Account {
                     id,
-                    name: format!("Account {}", i + 1),
+                    name: name.to_string(),
+                    kind: kind.to_string(),
                     balance,
                     equity: balance,
-                    margin_used: rust_decimal::Decimal::ZERO,
+                    margin_used: Decimal::ZERO,
+                    buying_power: balance * Decimal::from(2),
+                    day_pnl: Decimal::ZERO,
+                    realized_pnl: Decimal::ZERO,
+                    initial_balance: balance,
                     positions: Vec::new(),
                 },
             );
         }
+    }
+
+    /// Create a funded account. Used for bot sleeves.
+    pub fn create_account(&self, name: String, balance: Decimal, kind: &str) -> Uuid {
+        let id = Uuid::new_v4();
+        self.accounts.write().unwrap().insert(
+            id,
+            Account {
+                id,
+                name,
+                kind: kind.to_string(),
+                balance,
+                equity: balance,
+                margin_used: Decimal::ZERO,
+                buying_power: balance * Decimal::from(2),
+                day_pnl: Decimal::ZERO,
+                realized_pnl: Decimal::ZERO,
+                initial_balance: balance,
+                positions: Vec::new(),
+            },
+        );
+        id
     }
 
     pub fn place_order(&self, req: PlaceOrderRequest) -> AppResult<Order> {
@@ -427,6 +562,12 @@ impl TradingEngine {
         {
             let mut trades_log = self.trades.lock().unwrap();
             trades_log.extend(trades.clone());
+            // Keep the tape bounded for long-running demos.
+            const MAX_TRADES: usize = 5_000;
+            if trades_log.len() > MAX_TRADES {
+                let excess = trades_log.len() - MAX_TRADES;
+                trades_log.drain(0..excess);
+            }
         }
 
         self.update_account_after_fill(account_id, &symbol, &trades)?;
@@ -469,6 +610,9 @@ impl TradingEngine {
         let books = self.order_books.read().unwrap();
         for book in books.values() {
             if let Some(order) = book.get_order(id) {
+                if order.account_id == self.market_maker_id {
+                    break;
+                }
                 return Ok(order.clone());
             }
         }
@@ -482,8 +626,149 @@ impl TradingEngine {
         books
             .values()
             .flat_map(|b| b.list_orders())
+            .filter(|order| order.account_id != self.market_maker_id)
             .cloned()
             .collect()
+    }
+
+    pub fn cancel_open_orders_for_account(&self, account_id: Uuid) {
+        let mut books = self.order_books.write().unwrap();
+        for book in books.values_mut() {
+            book.clear_open_orders_for_account(account_id);
+        }
+    }
+
+    /// Aggregate the visible book for one symbol.
+    pub fn depth_snapshot(&self, symbol: &Symbol, levels: usize) -> OrderBookSnapshot {
+        let books = self.order_books.read().unwrap();
+        let (bids, asks) = books
+            .get(symbol)
+            .map(|book| {
+                (
+                    book.depth(OrderSide::Buy, levels),
+                    book.depth(OrderSide::Sell, levels),
+                )
+            })
+            .unwrap_or_default();
+        OrderBookSnapshot {
+            symbol: symbol.clone(),
+            bids,
+            asks,
+        }
+    }
+
+    pub fn account(&self, id: Uuid) -> Option<Account> {
+        self.accounts.read().unwrap().get(&id).cloned()
+    }
+
+    pub fn position(&self, account_id: Uuid, symbol: &Symbol) -> Option<Position> {
+        self.accounts
+            .read()
+            .unwrap()
+            .get(&account_id)
+            .and_then(|account| {
+                account
+                    .positions
+                    .iter()
+                    .find(|position| position.symbol == *symbol)
+                    .cloned()
+            })
+    }
+
+    pub fn account_equity(&self, account_id: Uuid) -> Decimal {
+        self.accounts
+            .read()
+            .unwrap()
+            .get(&account_id)
+            .map(|account| account.equity)
+            .unwrap_or_default()
+    }
+
+    /// Replace the synthetic liquidity in every book with fresh two-sided
+    /// quotes around the current mid. Called on every market tick.
+    pub fn refresh_liquidity(&self, market: &MockMarket) {
+        let mut books = self.order_books.write().unwrap();
+        let mut rng = self.rng.lock().unwrap();
+
+        for instrument in market.instruments() {
+            let Some(mid) = market.mid(&instrument.symbol) else {
+                continue;
+            };
+            let book = books
+                .entry(instrument.symbol.clone())
+                .or_insert_with(|| OrderBook::new(instrument.symbol.clone()));
+            book.clear_account(self.market_maker_id);
+
+            let tick = instrument.tick_size.max(mid * 0.00001);
+            let half = (tick * 0.5).max(mid * 0.00002);
+            let base_size = match instrument.market {
+                MarketType::Stocks => 90.0,
+                MarketType::Forex => 60_000.0,
+                MarketType::Crypto => {
+                    if mid > 1_000.0 {
+                        0.6
+                    } else {
+                        40.0
+                    }
+                }
+            };
+
+            for level in 0..DEPTH_LEVELS {
+                let bid_price = round(mid - half - tick * level as f64, instrument.decimals);
+                let ask_price = round(mid + half + tick * level as f64, instrument.decimals);
+                let size = base_size * (0.4 + rng.gen::<f64>() * 1.8) * (1.0 - level as f64 * 0.07);
+                let quantity = round(
+                    size,
+                    if instrument.market == MarketType::Crypto {
+                        4
+                    } else {
+                        2
+                    },
+                )
+                .max(Decimal::ONE / Decimal::from(10_000));
+                insert_liquidity(
+                    book,
+                    self.market_maker_id,
+                    OrderSide::Buy,
+                    bid_price,
+                    quantity,
+                );
+                insert_liquidity(
+                    book,
+                    self.market_maker_id,
+                    OrderSide::Sell,
+                    ask_price,
+                    quantity,
+                );
+            }
+        }
+    }
+
+    /// Recompute equity and unrealized P&L from the latest mids.
+    pub fn mark_to_market(&self, market: &MockMarket) {
+        let mids: HashMap<Symbol, Decimal> = market
+            .list()
+            .into_iter()
+            .map(|quote| (quote.symbol, quote.last_price))
+            .collect();
+
+        let mut accounts = self.accounts.write().unwrap();
+        for account in accounts.values_mut() {
+            let mut position_value = Decimal::ZERO;
+            for position in &mut account.positions {
+                if let Some(mid) = mids.get(&position.symbol) {
+                    position.unrealized_pnl = (*mid - position.average_price) * position.quantity;
+                    position_value += *mid * position.quantity;
+                }
+            }
+            account
+                .positions
+                .retain(|position| position.quantity != Decimal::ZERO);
+            account.equity = account.balance + position_value;
+            account.day_pnl = account.equity - account.initial_balance;
+            account.buying_power =
+                (account.equity * Decimal::from(2) - account.margin_used).max(Decimal::ZERO);
+        }
     }
 
     pub fn get_account(&self, id: Uuid) -> AppResult<Account> {
@@ -520,51 +805,77 @@ impl TradingEngine {
                 OrderSide::Buy => {
                     account.balance -= notional;
                     if let Some(pos) = account.positions.iter_mut().find(|p| p.symbol == *symbol) {
-                        let total_qty = pos.quantity + trade.quantity;
-                        pos.average_price =
-                            ((pos.average_price * pos.quantity) + notional) / total_qty;
-                        pos.quantity = total_qty;
+                        if pos.quantity >= Decimal::ZERO {
+                            let total_qty = pos.quantity + trade.quantity;
+                            pos.average_price =
+                                ((pos.average_price * pos.quantity) + notional) / total_qty;
+                            pos.quantity = total_qty;
+                        } else {
+                            // Covering a short: realize the closed portion.
+                            let covered = trade.quantity.min(-pos.quantity);
+                            account.realized_pnl += (pos.average_price - trade.price) * covered;
+                            let total_qty = pos.quantity + trade.quantity;
+                            if total_qty > Decimal::ZERO {
+                                pos.average_price = trade.price;
+                            } else if total_qty == Decimal::ZERO {
+                                pos.average_price = Decimal::ZERO;
+                            }
+                            pos.quantity = total_qty;
+                        }
                     } else {
                         account.positions.push(Position {
                             symbol: symbol.clone(),
                             quantity: trade.quantity,
                             average_price: trade.price,
-                            unrealized_pnl: rust_decimal::Decimal::ZERO,
+                            unrealized_pnl: Decimal::ZERO,
                         });
                     }
                 }
                 OrderSide::Sell => {
                     account.balance += notional;
                     if let Some(pos) = account.positions.iter_mut().find(|p| p.symbol == *symbol) {
-                        let total_qty = pos.quantity - trade.quantity;
-                        if total_qty == rust_decimal::Decimal::ZERO {
-                            pos.quantity = rust_decimal::Decimal::ZERO;
-                            pos.average_price = rust_decimal::Decimal::ZERO;
+                        if pos.quantity > Decimal::ZERO {
+                            // Closing (or flipping) a long: realize the closed part.
+                            let closed = trade.quantity.min(pos.quantity);
+                            account.realized_pnl += (trade.price - pos.average_price) * closed;
+                            let total_qty = pos.quantity - trade.quantity;
+                            if total_qty < Decimal::ZERO {
+                                pos.average_price = trade.price;
+                            } else if total_qty == Decimal::ZERO {
+                                pos.average_price = Decimal::ZERO;
+                            }
+                            pos.quantity = total_qty;
                         } else {
+                            // Adding to a short: blend the entry price.
+                            let total_qty = pos.quantity - trade.quantity;
+                            pos.average_price =
+                                ((pos.average_price * -pos.quantity) + notional) / -total_qty;
                             pos.quantity = total_qty;
                         }
+                    } else {
+                        account.positions.push(Position {
+                            symbol: symbol.clone(),
+                            quantity: -trade.quantity,
+                            average_price: trade.price,
+                            unrealized_pnl: Decimal::ZERO,
+                        });
                     }
                 }
             }
         }
 
-        // Mark-to-market unrealized PnL against the latest mock price.
-        let market = self.market.read().unwrap();
-        if let Some(md) = market.get(symbol) {
-            for pos in &mut account.positions {
-                if pos.symbol == *symbol {
-                    pos.unrealized_pnl = (md.last_price - pos.average_price) * pos.quantity;
-                }
-            }
-        }
-
-        let position_value: rust_decimal::Decimal = account
+        account
+            .positions
+            .retain(|pos| pos.quantity != Decimal::ZERO);
+        let position_value: Decimal = account
             .positions
             .iter()
-            .map(|p| p.quantity * p.average_price)
+            .map(|pos| pos.average_price * pos.quantity)
             .sum();
         account.equity = account.balance + position_value;
-        account.margin_used = rust_decimal::Decimal::ZERO;
+        account.day_pnl = account.equity - account.initial_balance;
+        account.buying_power =
+            (account.equity * Decimal::from(2) - account.margin_used).max(Decimal::ZERO);
 
         Ok(())
     }

@@ -1,6 +1,6 @@
 import { ACTIVITY_ICONS } from "@/components/app/command-palette";
-import { fmtAgo } from "@/lib/mock/format";
-import type { Activity } from "@/lib/mock/types";
+import { fmtAgo } from "@/lib/market/format";
+import type { Activity } from "@/lib/market/types";
 
 export function ActivityList({ items }: { items: Activity[] }) {
 	return (

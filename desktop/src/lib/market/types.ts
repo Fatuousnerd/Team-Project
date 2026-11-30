@@ -4,8 +4,11 @@ export type OrderSide = "Buy" | "Sell";
 export type OrderType = "Market" | "Limit" | "Stop";
 export type OrderStatus = "Open" | "Filled" | "Cancelled";
 
-export const TIMEFRAMES = ["1H", "4H", "1D", "1W"] as const;
+export const TIMEFRAMES = ["1m", "5m", "15m", "1h", "1d"] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
+
+export const EQUITY_RANGES = ["1D", "1W", "1M", "1Y"] as const;
+export type EquityRange = (typeof EQUITY_RANGES)[number];
 
 export interface Instrument {
 	symbol: string;
@@ -40,8 +43,20 @@ export interface Candle {
 	volume: number;
 }
 
+export interface DepthLevel {
+	price: number;
+	quantity: number;
+}
+
+export interface OrderBookSnapshot {
+	symbol: string;
+	bids: DepthLevel[];
+	asks: DepthLevel[];
+}
+
 export interface Position {
 	id: string;
+	accountId: string;
 	symbol: string;
 	market: MarketType;
 	side: "Long" | "Short";
@@ -70,6 +85,7 @@ export interface Account {
 	name: string;
 	kind: string;
 	balance: number;
+	equity: number;
 	buyingPower: number;
 	marginUsed: number;
 	dayPnl: number;
@@ -79,9 +95,17 @@ export interface Account {
 
 export type StrategyStatus = "running" | "paused";
 
+export type BotStrategy =
+	| "momentum"
+	| "mean_reversion"
+	| "breakout"
+	| "noise"
+	| "quoter";
+
 export interface Strategy {
 	id: string;
 	name: string;
+	strategy: BotStrategy;
 	market: MarketType;
 	status: StrategyStatus;
 	pnl: number;
@@ -93,6 +117,9 @@ export interface Strategy {
 	risk: "Low" | "Medium" | "High";
 	description: string;
 	spark: number[];
+	symbols: string[];
+	lastAction: string;
+	cadenceMs: number;
 }
 
 export type ActivityKind = "fill" | "bot" | "alert" | "system";
@@ -105,6 +132,25 @@ export interface Activity {
 	at: number;
 }
 
+export interface Trade {
+	id: string;
+	symbol: string;
+	market: MarketType;
+	side: OrderSide;
+	price: number;
+	quantity: number;
+	decimals: number;
+	at: number;
+	bot?: string;
+	account?: string;
+}
+
+export interface EquityPoint {
+	time: number;
+	value: number;
+	benchmark: number;
+}
+
 export interface NewOrder {
 	symbol: string;
 	side: OrderSide;
@@ -115,7 +161,7 @@ export interface NewOrder {
 
 export interface NewStrategy {
 	name: string;
+	strategy: BotStrategy;
 	market: MarketType;
 	risk: Strategy["risk"];
-	timeframe: Timeframe;
 }

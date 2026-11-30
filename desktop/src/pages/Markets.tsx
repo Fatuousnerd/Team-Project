@@ -8,15 +8,15 @@ import { PageHeader } from "@/components/app/primitives";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { useMarketStore } from "@/lib/mock/market-store";
-import type { MarketType } from "@/lib/mock/types";
+import { useMarketStore } from "@/lib/market/store";
+import type { MarketType } from "@/lib/market/types";
 import { cn } from "@/lib/utils";
 
 const FILTERS: Array<"All" | MarketType> = ["All", "Stocks", "Forex", "Crypto"];
 
 export default function Markets() {
 	const quotes = useMarketStore((state) => state.quotes);
-	const tick = useMarketStore((state) => state.tick);
+	const refresh = useMarketStore((state) => state.refresh);
 	const [filter, setFilter] = useState<(typeof FILTERS)[number]>("All");
 	const [query, setQuery] = useState("");
 
@@ -36,7 +36,7 @@ export default function Markets() {
 		<Page>
 			<PageHeader
 				title="Markets"
-				description="Stocks, forex, and crypto instruments streaming from the local mock engine."
+				description="Stocks, forex, and crypto instruments streaming from the desk engine."
 				actions={
 					<>
 						<ConnectionPill className="hidden sm:inline-flex" />
@@ -44,8 +44,7 @@ export default function Markets() {
 							variant="outline"
 							size="sm"
 							onClick={() => {
-								tick();
-								toast.success("Prices refreshed");
+								void refresh().then(() => toast.success("Prices refreshed"));
 							}}
 						>
 							<RefreshCw className="size-3.5" />
@@ -96,7 +95,7 @@ export default function Markets() {
 				<span>
 					{rows.length} of {Object.keys(quotes).length} instruments
 				</span>
-				<span>Simulated feed · ticks every 1.5s · not investment data</span>
+				<span>Streaming · paper market data</span>
 			</div>
 		</Page>
 	);

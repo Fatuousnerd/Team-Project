@@ -12,16 +12,17 @@ import {
 } from "@/components/app/primitives";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
-import { portfolioStats } from "@/lib/mock/derive";
-import { fmtMoney } from "@/lib/mock/format";
-import { useMarketStore } from "@/lib/mock/market-store";
+import { portfolioStats } from "@/lib/market/derive";
+import { fmtMoney } from "@/lib/market/format";
+import { EMPTY_ACCOUNT, useMarketStore } from "@/lib/market/store";
 import { cn } from "@/lib/utils";
 
 export default function Portfolio() {
 	const account = useMarketStore(
 		(state) =>
 			state.accounts.find((item) => item.id === state.activeAccountId) ??
-			state.accounts[0],
+			state.accounts[0] ??
+			EMPTY_ACCOUNT,
 	);
 	const accounts = useMarketStore((state) => state.accounts);
 	const activeAccountId = useMarketStore((state) => state.activeAccountId);
@@ -35,7 +36,7 @@ export default function Portfolio() {
 		<Page>
 			<PageHeader
 				title="Portfolio"
-				description={`${account.name} · ${account.kind}. Paper balances only.`}
+				description={`${account.name} · ${account.kind}.`}
 				actions={
 					<>
 						<Button
@@ -153,7 +154,7 @@ export default function Portfolio() {
 										</div>
 										<div className="flex shrink-0 flex-col items-end gap-0.5">
 											<span className="num text-xs font-medium">
-												{fmtMoney(item.balance, { whole: true })}
+												{fmtMoney(item.equity, { whole: true })}
 											</span>
 											<Delta value={item.dayPnlPct} icon={false} />
 										</div>

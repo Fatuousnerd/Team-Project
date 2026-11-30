@@ -6,12 +6,12 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
-import { fmtMoney, fmtPrice, fmtQty } from "@/lib/mock/format";
-import { useMarketStore } from "@/lib/mock/market-store";
-import type { OrderSide, OrderType, Quote } from "@/lib/mock/types";
+import { fmtMoney, fmtPrice, fmtQty } from "@/lib/market/format";
+import { useMarketStore } from "@/lib/market/store";
+import type { OrderSide, OrderType, Quote } from "@/lib/market/types";
 import { cn } from "@/lib/utils";
 
-const ORDER_TYPES: OrderType[] = ["Market", "Limit", "Stop"];
+const ORDER_TYPES: OrderType[] = ["Market", "Limit"];
 
 function presetSizes(market: Quote["market"]) {
 	if (market === "Stocks") return [1, 5, 10, 25];
@@ -32,7 +32,7 @@ export function OrderTicket({ quote }: { quote: Quote }) {
 	const placeOrder = useMarketStore((state) => state.placeOrder);
 
 	const [side, setSide] = useState<OrderSide>("Buy");
-	const [type, setType] = useState<OrderType>("Limit");
+	const [type, setType] = useState<OrderType>("Market");
 	const [quantity, setQuantity] = useState(() => defaultQuantity(quote.market));
 	const [limitPrice, setLimitPrice] = useState(() =>
 		quote.price.toFixed(quote.decimals),
@@ -58,7 +58,7 @@ export function OrderTicket({ quote }: { quote: Quote }) {
 		);
 	};
 
-	const submit = () => {
+	const submit = async () => {
 		if (!Number.isFinite(numericQuantity) || numericQuantity <= 0) {
 			toast.error("Enter a quantity greater than zero.");
 			return;
@@ -71,19 +71,33 @@ export function OrderTicket({ quote }: { quote: Quote }) {
 			return;
 		}
 
-		const order = placeOrder({
-			symbol: quote.symbol,
-			side,
-			type,
-			quantity: numericQuantity,
-			price: type === "Market" ? undefined : referencePrice,
-		});
+		try {
+			const order = await placeOrder({
+				symbol: quote.symbol,
+				side,
+				type,
+				quantity: numericQuantity,
+				price: type === "Market" ? undefined : referencePrice,
+			});
 
-		toast.success(`${type} ${side.toLowerCase()} · ${quote.symbol}`, {
-			description: `${fmtQty(numericQuantity)} @ ${fmtPrice(order.price, quote.market)} · ${
-				order.status === "Filled" ? "filled" : "working"
-			} on paper account`,
-		});
+			if (!order) {
+				toast.error("Order was not accepted.");
+				return;
+			}
+
+			toast.success(`${type} ${side.toLowerCase()} · ${quote.symbol}`, {
+				description: `${fmtQty(numericQuantity)} @ ${fmtPrice(order.price, quote.market)} · ${
+					order.status === "Filled" ? "filled" : "working"
+				} on paper account`,
+			});
+		} catch (error) {
+			toast.error("Order rejected", {
+				description:
+					error instanceof Error
+						? error.message
+						: "The engine did not accept it.",
+			});
+		}
 	};
 
 	return (
@@ -116,7 +130,7 @@ export function OrderTicket({ quote }: { quote: Quote }) {
 					))}
 				</div>
 
-				<div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1">
+				<div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
 					{ORDER_TYPES.map((option) => (
 						<button
 							key={option}
@@ -224,7 +238,7 @@ export function OrderTicket({ quote }: { quote: Quote }) {
 
 				<Button
 					size="lg"
-					onClick={submit}
+					onClick={() => void submit()}
 					className={cn(
 						"w-full",
 						side === "Buy"
@@ -236,7 +250,7 @@ export function OrderTicket({ quote }: { quote: Quote }) {
 				</Button>
 
 				<p className="text-center text-[10px] leading-relaxed text-muted-foreground">
-					Mock execution only. Nothing is sent to a broker.
+					Paper execution only. No orders leave this terminal.
 				</p>
 			</CardContent>
 		</Card>

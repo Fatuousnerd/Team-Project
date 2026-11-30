@@ -7,14 +7,15 @@ import { PageHeader } from "@/components/app/primitives";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { useMarketStore } from "@/lib/mock/market-store";
-import type { OrderStatus } from "@/lib/mock/types";
+import { useMarketStore } from "@/lib/market/store";
+import type { OrderStatus } from "@/lib/market/types";
 import { cn } from "@/lib/utils";
 
 const TABS: Array<"All" | OrderStatus> = ["All", "Open", "Filled", "Cancelled"];
 
 export default function Orders() {
 	const orders = useMarketStore((state) => state.orders);
+	const refresh = useMarketStore((state) => state.refresh);
 	const [status, setStatus] = useState<(typeof TABS)[number]>("All");
 	const [query, setQuery] = useState("");
 
@@ -49,7 +50,9 @@ export default function Orders() {
 					<Button
 						variant="outline"
 						size="sm"
-						onClick={() => toast.success("Order book synced")}
+						onClick={() => {
+							void refresh().then(() => toast.success("Order book synced"));
+						}}
 					>
 						<RefreshCw className="size-3.5" />
 						Sync

@@ -20,9 +20,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
-import { marketStatus } from "@/lib/mock/derive";
-import { fmtAgo } from "@/lib/mock/format";
-import { useMarketStore } from "@/lib/mock/market-store";
+import { marketStatus } from "@/lib/market/derive";
+import { fmtAgo } from "@/lib/market/format";
+import { useMarketStore } from "@/lib/market/store";
 
 export function TopBar() {
 	const [paletteOpen, setPaletteOpen] = useState(false);

@@ -101,20 +101,49 @@ pub struct Position {
 pub struct Account {
     pub id: Uuid,
     pub name: String,
+    /// Short label shown in the UI ("Paper trading", "Bot sleeve", ...).
+    pub kind: String,
     pub balance: Decimal,
     pub equity: Decimal,
     pub margin_used: Decimal,
+    pub buying_power: Decimal,
+    /// Equity minus the balance the account opened with.
+    pub day_pnl: Decimal,
+    pub realized_pnl: Decimal,
+    pub initial_balance: Decimal,
     pub positions: Vec<Position>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MarketData {
     pub symbol: Symbol,
+    pub name: String,
+    pub market: MarketType,
     pub bid: Price,
     pub ask: Price,
     pub last_price: Price,
+    pub prev_close: Price,
+    pub high: Price,
+    pub low: Price,
     pub volume: Decimal,
+    pub decimals: u32,
+    /// Recent mid prices, oldest first, used for sparklines.
+    pub spark: Vec<f64>,
     pub timestamp: DateTime<Utc>,
+}
+
+/// One aggregated price level of the order book.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DepthLevel {
+    pub price: Price,
+    pub quantity: Quantity,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrderBookSnapshot {
+    pub symbol: Symbol,
+    pub bids: Vec<DepthLevel>,
+    pub asks: Vec<DepthLevel>,
 }
 
 // ----- API request/response types -----

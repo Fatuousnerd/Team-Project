@@ -9,9 +9,9 @@ import {
 	TableHeader,
 	TableRow,
 } from "@/components/ui/table";
-import { positionStats } from "@/lib/mock/derive";
-import { fmtMoney, fmtPct, fmtPrice, fmtQty } from "@/lib/mock/format";
-import type { Position, Quote } from "@/lib/mock/types";
+import { positionStats } from "@/lib/market/derive";
+import { fmtMoney, fmtPct, fmtPrice, fmtQty } from "@/lib/market/format";
+import type { Position, Quote } from "@/lib/market/types";
 import { cn } from "@/lib/utils";
 
 export function PositionsTable({

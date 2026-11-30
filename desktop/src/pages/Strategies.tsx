@@ -43,24 +43,48 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "@/components/ui/select";
-import { strategyStats } from "@/lib/mock/derive";
-import { fmtMoney } from "@/lib/mock/format";
-import { useMarketStore } from "@/lib/mock/market-store";
-import {
-	type MarketType,
-	type Strategy,
-	TIMEFRAMES,
-	type Timeframe,
-} from "@/lib/mock/types";
+import { strategyStats } from "@/lib/market/derive";
+import { fmtMoney } from "@/lib/market/format";
+import { useMarketStore } from "@/lib/market/store";
+import type { BotStrategy, MarketType, Strategy } from "@/lib/market/types";
 import { cn } from "@/lib/utils";
 
 const MARKETS: MarketType[] = ["Stocks", "Forex", "Crypto"];
 const RISKS: Array<Strategy["risk"]> = ["Low", "Medium", "High"];
 
+const STRATEGIES: Array<{ value: BotStrategy; label: string }> = [
+	{ value: "momentum", label: "Momentum" },
+	{ value: "mean_reversion", label: "Mean reversion" },
+	{ value: "breakout", label: "Breakout" },
+	{ value: "noise", label: "Noise / scalper" },
+	{ value: "quoter", label: "Market maker" },
+];
+
+function strategyLabel(strategy: BotStrategy) {
+	return (
+		STRATEGIES.find((option) => option.value === strategy)?.label ??
+		strategy.replace("_", " ")
+	);
+}
+
 function StrategyCard({ strategy }: { strategy: Strategy }) {
 	const toggleStrategy = useMarketStore((state) => state.toggleStrategy);
+	const [pending, setPending] = useState(false);
 	const running = strategy.status === "running";
 	const positive = strategy.pnl >= 0;
+
+	const toggle = async () => {
+		setPending(true);
+		try {
+			await toggleStrategy(strategy.id);
+		} catch (error) {
+			toast.error("Could not update the strategy", {
+				description: error instanceof Error ? error.message : undefined,
+			});
+		} finally {
+			setPending(false);
+		}
+	};
 
 	return (
 		<Card className="gap-0">
@@ -87,18 +111,23 @@ function StrategyCard({ strategy }: { strategy: Strategy }) {
 								{running ? "Running" : "Paused"}
 							</Badge>
 						</div>
-						<div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+						<div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+							<span>{strategyLabel(strategy.strategy)}</span>
+							<span>·</span>
 							<span>{strategy.market}</span>
 							<span>·</span>
-							<span>{strategy.timeframe}</span>
-							<span>·</span>
 							<span>{strategy.risk} risk</span>
+							<span>·</span>
+							<span className="num">
+								{Math.round(strategy.cadenceMs / 1000)}s cadence
+							</span>
 						</div>
 					</div>
 					<Button
 						variant="outline"
 						size="icon-sm"
-						onClick={() => toggleStrategy(strategy.id)}
+						onClick={() => void toggle()}
+						disabled={pending}
 						aria-label={running ? "Pause strategy" : "Start strategy"}
 					>
 						{running ? (
@@ -152,23 +181,33 @@ function StrategyCard({ strategy }: { strategy: Strategy }) {
 						</div>
 					))}
 				</div>
+
+				<div className="flex flex-wrap gap-1">
+					{strategy.symbols.map((symbol) => (
+						<span
+							key={symbol}
+							className="num rounded-md border border-border/70 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+						>
+							{symbol}
+						</span>
+					))}
+				</div>
 			</CardContent>
 
-			<CardFooter className="justify-between py-2.5">
-				<span className="text-[10px] text-muted-foreground">
-					Paper allocation
+			<CardFooter className="justify-between gap-3 py-2.5">
+				<span className="truncate text-[10px] text-muted-foreground">
+					{strategy.lastAction}
 				</span>
 				<Button
 					variant="ghost"
 					size="xs"
 					onClick={() =>
-						toast.info(`${strategy.name} logs`, {
-							description:
-								"Strategy log streaming arrives with the Rust engine.",
+						toast.info(strategy.name, {
+							description: strategy.lastAction,
 						})
 					}
 				>
-					View logs
+					Latest
 					<ChevronRight className="size-3" />
 				</Button>
 			</CardFooter>
@@ -183,28 +222,38 @@ export default function Strategies() {
 
 	const [open, setOpen] = useState(false);
 	const [name, setName] = useState("");
+	const [strategy, setStrategy] = useState<BotStrategy>("momentum");
 	const [market, setMarket] = useState<MarketType>("Crypto");
 	const [risk, setRisk] = useState<Strategy["risk"]>("Medium");
-	const [timeframe, setTimeframe] = useState<Timeframe>("1H");
+	const [pending, setPending] = useState(false);
 
-	const create = () => {
+	const create = async () => {
 		if (name.trim().length === 0) {
 			toast.error("Give the strategy a name.");
 			return;
 		}
-		addStrategy({ name: name.trim(), market, risk, timeframe });
-		toast.success("Draft strategy created", {
-			description: `${name.trim()} · ${market} · ${timeframe}. Start it from the card.`,
-		});
-		setName("");
-		setOpen(false);
+		setPending(true);
+		try {
+			await addStrategy({ name: name.trim(), strategy, market, risk });
+			toast.success("Strategy created", {
+				description: `${name.trim()} · ${strategyLabel(strategy)} · ${market}. Start it from the card.`,
+			});
+			setName("");
+			setOpen(false);
+		} catch (error) {
+			toast.error("Could not create the strategy", {
+				description: error instanceof Error ? error.message : undefined,
+			});
+		} finally {
+			setPending(false);
+		}
 	};
 
 	return (
 		<Page>
 			<PageHeader
 				title="Strategies"
-				description="Automated paper strategies. Draft a new one or toggle existing bots."
+				description="Automated paper strategies running against the desk engine."
 				actions={
 					<Button size="sm" onClick={() => setOpen(true)}>
 						<Plus className="size-4" />
@@ -241,8 +290,8 @@ export default function Strategies() {
 			</div>
 
 			<div className="grid gap-3 lg:grid-cols-2">
-				{strategies.map((strategy) => (
-					<StrategyCard key={strategy.id} strategy={strategy} />
+				{strategies.map((item) => (
+					<StrategyCard key={item.id} strategy={item} />
 				))}
 			</div>
 
@@ -250,16 +299,13 @@ export default function Strategies() {
 				<CardHeader>
 					<SectionHeader
 						title="Execution engine"
-						description="Rust core is not connected yet — strategies run against the mock feed."
-						actions={<Badge variant="secondary">Mock mode</Badge>}
+						description="Every strategy trades its own funded paper sleeve."
+						actions={<Badge variant="secondary">Paper</Badge>}
 					/>
 				</CardHeader>
 				<CardContent className="text-xs leading-relaxed text-muted-foreground">
-					The strategy cards are wired to local state so the flows are
-					clickable. Once the Axum service in{" "}
-					<span className="num">crates/bot</span> exposes strategy endpoints,
-					replace the store actions with API calls — the UI does not need to
-					change.
+					Signals are evaluated on one-minute candles. Fills, positions, and
+					equity update in the same feed that drives the rest of the terminal.
 				</CardContent>
 			</Card>
 
@@ -268,8 +314,8 @@ export default function Strategies() {
 					<DialogHeader>
 						<DialogTitle>New strategy</DialogTitle>
 						<DialogDescription>
-							Drafts start paused so you can review parameters before going
-							live.
+							New strategies start paused so you can review the setup before
+							going live.
 						</DialogDescription>
 					</DialogHeader>
 
@@ -282,6 +328,25 @@ export default function Strategies() {
 								onChange={(event) => setName(event.target.value)}
 								placeholder="e.g. Opening range breakout"
 							/>
+						</div>
+
+						<div className="flex flex-col gap-1.5">
+							<Label>Strategy</Label>
+							<Select
+								value={strategy}
+								onValueChange={(value) => setStrategy(value as BotStrategy)}
+							>
+								<SelectTrigger className="w-full">
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									{STRATEGIES.map((option) => (
+										<SelectItem key={option.value} value={option.value}>
+											{option.label}
+										</SelectItem>
+									))}
+								</SelectContent>
+							</Select>
 						</div>
 
 						<div className="grid grid-cols-2 gap-3">
@@ -323,32 +388,15 @@ export default function Strategies() {
 								</Select>
 							</div>
 						</div>
-
-						<div className="flex flex-col gap-1.5">
-							<Label>Timeframe</Label>
-							<Select
-								value={timeframe}
-								onValueChange={(value) => setTimeframe(value as Timeframe)}
-							>
-								<SelectTrigger className="w-full">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									{TIMEFRAMES.map((option) => (
-										<SelectItem key={option} value={option}>
-											{option}
-										</SelectItem>
-									))}
-								</SelectContent>
-							</Select>
-						</div>
 					</div>
 
 					<DialogFooter>
 						<Button variant="outline" onClick={() => setOpen(false)}>
 							Cancel
 						</Button>
-						<Button onClick={create}>Create draft</Button>
+						<Button onClick={() => void create()} disabled={pending}>
+							Create strategy
+						</Button>
 					</DialogFooter>
 				</DialogContent>
 			</Dialog>

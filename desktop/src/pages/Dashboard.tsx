@@ -16,10 +16,15 @@ import {
 } from "@/components/app/primitives";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
-import { type EquityRange, makeEquityCurve } from "@/lib/mock/data";
-import { portfolioStats, quoteChange, strategyStats } from "@/lib/mock/derive";
-import { fmtMoney, fmtPrice } from "@/lib/mock/format";
-import { useMarketStore } from "@/lib/mock/market-store";
+import {
+	makeEquityCurve,
+	portfolioStats,
+	quoteChange,
+	strategyStats,
+} from "@/lib/market/derive";
+import { fmtMoney, fmtPrice } from "@/lib/market/format";
+import { EMPTY_ACCOUNT, useMarketStore } from "@/lib/market/store";
+import type { EquityRange } from "@/lib/market/types";
 import { cn } from "@/lib/utils";
 
 const WATCHLIST = ["BTCUSDT", "NVDA", "ETHUSDT", "AAPL", "TSLA", "EURUSD"];
@@ -31,7 +36,8 @@ export default function Dashboard() {
 	const account = useMarketStore(
 		(state) =>
 			state.accounts.find((item) => item.id === state.activeAccountId) ??
-			state.accounts[0],
+			state.accounts[0] ??
+			EMPTY_ACCOUNT,
 	);
 	const positions = useMarketStore((state) => state.positions);
 	const quotes = useMarketStore((state) => state.quotes);
@@ -41,14 +47,17 @@ export default function Dashboard() {
 
 	const stats = portfolioStats(account, positions, quotes);
 	const stratStats = strategyStats(strategies);
-	const curve = useMemo(() => makeEquityCurve(range), [range]);
+	const curve = useMemo(
+		() => makeEquityCurve(range, account),
+		[range, account],
+	);
 	const equitySpark = useMemo(() => curve.map((point) => point.value), [curve]);
 
 	return (
 		<Page>
 			<PageHeader
 				title="Dashboard"
-				description="Paper-trading desk overview. Prices are simulated locally — no broker connection."
+				description="Desk overview for your paper accounts and automated strategies."
 				actions={
 					<Button asChild size="sm">
 						<Link to="/markets">
@@ -97,7 +106,7 @@ export default function Dashboard() {
 					<CardHeader>
 						<SectionHeader
 							title="Portfolio value"
-							description="Account equity against the S&P 500 benchmark"
+							description="Account equity against the market benchmark"
 							actions={
 								<div className="flex items-center gap-0.5 rounded-lg border border-border/80 p-0.5">
 									{RANGES.map((option) => (
@@ -143,7 +152,7 @@ export default function Dashboard() {
 								</span>
 							</div>
 						</div>
-						<EquityChart range={range} />
+						<EquityChart range={range} account={account} />
 					</CardContent>
 				</Card>
 

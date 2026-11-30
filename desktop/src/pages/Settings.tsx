@@ -1,10 +1,7 @@
-import { Check, ExternalLink, Monitor, Moon, Sun } from "lucide-react";
+import { Check, Monitor, Moon, Sun } from "lucide-react";
 import { useState } from "react";
-import { toast } from "sonner";
 import { Page } from "@/components/app/page";
 import { PageHeader, SectionHeader } from "@/components/app/primitives";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
@@ -66,7 +63,7 @@ const THEMES: Array<{
 
 export default function Settings() {
 	const { theme, setTheme } = useTheme();
-	const [orderType, setOrderType] = useState("Limit");
+	const [orderType, setOrderType] = useState("Market");
 	const [defaultQty, setDefaultQty] = useState("10");
 	const [confirmOrders, setConfirmOrders] = useState(true);
 	const [reduceOnly, setReduceOnly] = useState(false);
@@ -192,58 +189,6 @@ export default function Settings() {
 			<Card>
 				<CardHeader>
 					<SectionHeader
-						title="Data & connectivity"
-						description="Where quotes come from in this build."
-					/>
-				</CardHeader>
-				<CardContent className="divide-y divide-border/60">
-					<SettingRow
-						title="Feed mode"
-						description="UI is running on seeded fixtures that tick locally."
-					>
-						<Badge
-							variant="outline"
-							className="border-primary/30 bg-primary/10 text-primary"
-						>
-							Mock data
-						</Badge>
-					</SettingRow>
-
-					<SettingRow
-						title="Rust API endpoint"
-						description="Target for the Axum service in crates/bot once wired."
-					>
-						<Input
-							readOnly
-							value="http://localhost:3001"
-							className="num w-52 text-xs"
-						/>
-						<Button
-							variant="outline"
-							size="sm"
-							onClick={() =>
-								toast.success("Mock feed healthy", {
-									description:
-										"Local fixtures are streaming. API wiring is next.",
-								})
-							}
-						>
-							Test
-						</Button>
-					</SettingRow>
-
-					<SettingRow
-						title="Account mode"
-						description="All orders are paper trades and never reach a broker."
-					>
-						<Badge variant="secondary">Paper</Badge>
-					</SettingRow>
-				</CardContent>
-			</Card>
-
-			<Card>
-				<CardHeader>
-					<SectionHeader
 						title="Notifications"
 						description="In-app toasts and activity feed entries."
 					/>
@@ -274,7 +219,7 @@ export default function Settings() {
 				<CardHeader>
 					<SectionHeader
 						title="About"
-						description="Build information for this install."
+						description="Account and version details."
 					/>
 				</CardHeader>
 				<CardContent className="divide-y divide-border/60">
@@ -285,42 +230,17 @@ export default function Settings() {
 						<span className="num text-xs text-muted-foreground">0.1.0</span>
 					</SettingRow>
 					<SettingRow
-						title="Bundle identifier"
-						description="Used by Tauri packaging."
+						title="Trading mode"
+						description="Orders are simulated against a paper account."
 					>
-						<span className="num text-xs text-muted-foreground">
-							com.fatuousnerd.tauri
-						</span>
+						<span className="text-xs text-muted-foreground">Paper</span>
 					</SettingRow>
-					<SettingRow
-						title="Stack"
-						description="Shell, UI, and styling layers."
-					>
-						<span className="text-xs text-muted-foreground">
-							Tauri 2 · React 19 · Tailwind 4 · shadcn
-						</span>
-					</SettingRow>
-					<div className="flex flex-wrap items-center gap-2 pt-4">
-						<Button asChild variant="outline" size="sm">
-							<a href="https://tauri.app" target="_blank" rel="noreferrer">
-								Tauri docs
-								<ExternalLink className="size-3.5" />
-							</a>
-						</Button>
-						<Button asChild variant="ghost" size="sm">
-							<a href="https://ui.shadcn.com" target="_blank" rel="noreferrer">
-								shadcn docs
-								<ExternalLink className="size-3.5" />
-							</a>
-						</Button>
-					</div>
 				</CardContent>
 			</Card>
 
 			<p className="flex items-center gap-2 text-[11px] text-muted-foreground">
 				<Monitor className="size-3.5" />
-				Settings are session-local placeholders — persist them once the config
-				layer lands.
+				Preferences apply to this session.
 			</p>
 		</Page>
 	);

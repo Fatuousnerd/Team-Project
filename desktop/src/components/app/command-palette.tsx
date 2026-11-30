@@ -21,9 +21,9 @@ import {
 	CommandList,
 	CommandSeparator,
 } from "@/components/ui/command";
-import { fmtPrice } from "@/lib/mock/format";
-import { useMarketStore } from "@/lib/mock/market-store";
-import type { ActivityKind } from "@/lib/mock/types";
+import { fmtPrice } from "@/lib/market/format";
+import { useMarketStore } from "@/lib/market/store";
+import type { ActivityKind } from "@/lib/market/types";
 
 const PAGES = [
 	{ label: "Dashboard", to: "/", icon: LayoutDashboard },

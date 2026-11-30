@@ -1,54 +1,112 @@
 # trading-bot-logic
 
-Rust logic layer for the team trading-bot project. Exposes a REST + WebSocket
-API via [Axum](https://docs.rs/axum). The GUIs (GPUI desktop, React-Native /
-GPUI-mobile, Vite-React web) consume this layer to render charts, accounts,
-positions, and to place/cancel orders.
+The engine behind Meridian. It simulates a market, matches orders, keeps the
+books, aggregates candles, and runs a set of paper-trading bots. The desktop
+terminal (and any other client) talks to it over REST and WebSocket.
 
 ## Run
 
 ```sh
-cargo run
-# server listens on http://0.0.0.0:3001
+cargo run -p bot
+# REST + WebSocket on http://0.0.0.0:3001
 ```
 
-## Mock markets
+Useful development checks:
 
-On startup the engine seeds mock symbols:
+```sh
+cargo test -p bot
+cargo clippy -p bot --all-targets -- -D warnings
+```
 
-- Stocks: AAPL, TSLA, MSFT, GOOGL, AMZN, NVDA, META
-- Forex: EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF
-- Crypto: BTCUSDT, ETHUSDT, SOLUSDT, ADAUSDT, DOGEUSDT, XRPUSDT
+`MOCK_SEED` selects the deterministic market seed (default `42`). The same seed
+produces the same starting market and candle history.
 
-A background task ticks prices every 500 ms (random walk), so chart endpoints
-stream live(ish) data immediately.
+## Market simulation
+
+`market.rs` keeps 44 instruments:
+
+- 20 stocks (AAPL, MSFT, NVDA, TSLA, AMZN, GOOGL, META, AMD, NFLX, JPM, V, MA,
+  DIS, BA, KO, PEP, XOM, CVX, WMT, COST)
+- 12 FX pairs (EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, NZDUSD, EURGBP,
+  EURJPY, GBPJPY, AUDJPY, USDMXN)
+- 12 crypto pairs (BTCUSDT, ETHUSDT, SOLUSDT, ADAUSDT, DOGEUSDT, XRPUSDT,
+  BNBUSDT, AVAXUSDT, DOTUSDT, LINKUSDT, LTCUSDT, MATICUSDT)
+
+Prices move on a shared market factor plus per-instrument noise. Volatility
+switches between quiet, trending, and volatile regimes, and occasional gaps
+keep the tape from looking too smooth. Each instrument carries a name, market
+class, decimal precision, previous close, session high/low, volume, and a
+short sparkline.
+
+`candles.rs` folds every tick into `1m`, `5m`, `15m`, `1h`, and `1d` buckets.
+Each interval is seeded with a plausible history at startup, so charts are
+populated before the first tick arrives.
+
+## Liquidity and matching
+
+`TradingEngine` owns a `BTreeMap` order book per symbol. A synthetic market
+maker posts eight levels per side around the current mid and refreshes them on
+every tick. Market orders walk the book; any unfilled remainder is cancelled.
+Limit orders that do not cross rest in the book. Stop and stop-limit orders are
+rejected until a trigger scheduler exists.
+
+Accounts track balance, equity, buying power, realized P&L, and signed
+positions (longs and shorts). Equity is marked to the latest mid after every
+tick.
+
+## Bots
+
+`bots.rs` creates one funded account per bot and runs a simple policy on a
+cadence:
+
+| Bot | Style |
+| --- | --- |
+| Momentum Rider | 9/21 EMA crossover on one-minute closes |
+| Mean Reversion | Buys stretched pullbacks, trims extended rallies |
+| Breakout Hunter | Enters when price clears the recent range (starts paused) |
+| Crypto Scalper | Random small trades that keep the tape busy |
+| FX Carry | Momentum across major FX pairs |
+| Book Quoter | Posts and refreshes two-sided limit quotes |
+
+Bots are intentionally simple and are not meant to be profitable. They exist
+so the terminal has live activity to show. `POST /bots` creates a paused bot;
+`POST /bots/:id/toggle` starts or pauses it.
 
 ## API
 
-### Markets
+### Read
 
 | Method | Path | Description |
-|--------|------|-------------|
+| --- | --- | --- |
+| GET | `/health` | Service status, market and bot counts |
+| GET | `/snapshot` | Markets, accounts, orders, trades, bots in one payload |
 | GET | `/markets` | Full market snapshot |
-| GET | `/markets/:symbol` | Market data for one symbol |
-| GET | `/ws/prices` | WebSocket price feed (snapshot / sec) |
-
-### Accounts
-
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/accounts` | All accounts |
+| GET | `/markets/:symbol` | One instrument |
+| GET | `/candles/:symbol?interval=1m&limit=200` | OHLC history |
+| GET | `/orderbook/:symbol` | Aggregated bid/ask depth |
+| GET | `/trades?limit=80&symbol=...` | Recent fills with account/bot labels |
+| GET | `/accounts` | All accounts (manual + bot sleeves) |
 | GET | `/accounts/:id` | Single account |
 | GET | `/accounts/:id/positions` | Positions for an account |
+| GET | `/orders?symbol=...` | Order history |
+| GET | `/orders/:id` | Single order |
+| GET | `/bots` | Bot cards with P&L, win rate, drawdown, sparkline |
 
-### Orders
+### Write
 
 | Method | Path | Description |
-|--------|------|-------------|
-| POST | `/orders` | Place an order |
-| GET | `/orders` | All orders (query `?symbol=...`) |
-| GET | `/orders/:id` | Single order |
-| DELETE | `/orders/:id` | Cancel an order |
+| --- | --- | --- |
+| POST | `/orders` | Place a paper order |
+| DELETE | `/orders/:id` | Cancel a working order |
+| POST | `/bots` | Create a paused bot |
+| POST | `/bots/:id/toggle` | Start or pause a bot |
+
+### Streams
+
+| Path | Description |
+| --- | --- |
+| `/ws/stream` | One `snapshot` frame per second (markets, accounts, orders, trades, bots) |
+| `/ws/prices` | One price-only frame per second |
 
 ### Place order body
 
@@ -58,17 +116,32 @@ stream live(ish) data immediately.
   "symbol": "BTCUSDT",
   "side": "Buy",
   "type": "Limit",
-  "price": 60000,
+  "price": 96540.2,
   "quantity": 0.1
 }
 ```
 
-`type` can be `Market`, `Limit`, `Stop`, or `StopLimit` (stop variants rejected
-until implemented). `price` is required for `Limit`.
+`type` is `Market` or `Limit`. `price` is required for `Limit`. Omitting it for
+`Market` is normal — the order fills against resting depth.
 
-## Next steps for the team
+## Layout
 
-1. Replace `market::MockMarket` with a real market-data feed (WebSocket/REST).
-2. Wire `TradingEngine` to the real Rust execution layer / broker adapter.
-3. Add auth/sessions on top of Axum.
-4. Point the GPUI / React-Native / Vite-React frontends at `http://localhost:3001`.
+```text
+src/
+├─ market.rs    # instruments, regimes, price ticks, sparklines
+├─ candles.rs   # tick -> OHLC aggregation and seeded history
+├─ model.rs     # order books, matching, accounts, equity
+├─ bots.rs      # bot policies, accounts, runner
+├─ state.rs     # shared AppState
+├─ handlers.rs  # Axum routes and WebSocket feeds
+├─ server.rs    # router + CORS
+├─ types.rs     # shared domain/API types
+└─ main.rs      # tick loop and startup
+```
+
+## Not implemented
+
+- Real market data or broker connectivity.
+- Stop / stop-limit triggers.
+- Persistence: state lives in memory and resets when the process restarts.
+- Auth: the API is open on localhost for the demo.

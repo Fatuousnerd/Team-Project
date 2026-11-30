@@ -10,9 +10,9 @@ import {
 	TableHeader,
 	TableRow,
 } from "@/components/ui/table";
-import { quoteChange } from "@/lib/mock/derive";
-import { fmtCompact, fmtPrice } from "@/lib/mock/format";
-import type { Quote } from "@/lib/mock/types";
+import { quoteChange } from "@/lib/market/derive";
+import { fmtCompact, fmtPrice } from "@/lib/market/format";
+import type { Quote } from "@/lib/market/types";
 import { cn } from "@/lib/utils";
 
 type SortKey = "symbol" | "price" | "change" | "volume";

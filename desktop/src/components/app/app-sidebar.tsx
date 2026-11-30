@@ -21,7 +21,8 @@ import {
 	SidebarMenuItem,
 	SidebarSeparator,
 } from "@/components/ui/sidebar";
-import { useMarketStore } from "@/lib/mock/market-store";
+import { useMarketStore } from "@/lib/market/store";
+import { cn } from "@/lib/utils";
 
 const NAV_GROUPS = [
 	{
@@ -45,8 +46,11 @@ const NAV_GROUPS = [
 
 export function AppSidebar() {
 	const { pathname } = useLocation();
+	const quotes = useMarketStore((state) => state.quotes);
 	const latency = useMarketStore((state) => state.latency);
+	const connection = useMarketStore((state) => state.connection);
 	const orders = useMarketStore((state) => state.orders);
+	const symbolCount = Object.keys(quotes).length;
 	const openOrders = orders.filter((order) => order.status === "Open").length;
 	const running = useMarketStore(
 		(state) => state.strategies.filter((s) => s.status === "running").length,
@@ -105,23 +109,48 @@ export function AppSidebar() {
 			<SidebarFooter className="gap-2">
 				<div className="rounded-lg border border-border/80 bg-card p-2.5 group-data-[collapsible=icon]:hidden">
 					<div className="flex items-center justify-between">
-						<span className="text-xs font-medium">Paper engine</span>
-						<span className="inline-flex items-center gap-1.5 text-[10px] font-medium text-primary">
+						<span className="text-xs font-medium">Paper desk</span>
+						<span
+							className={cn(
+								"inline-flex items-center gap-1.5 text-[10px] font-medium",
+								connection === "live"
+									? "text-primary"
+									: connection === "offline"
+										? "text-negative"
+										: "text-muted-foreground",
+							)}
+						>
 							<span className="relative flex size-1.5">
-								<span className="absolute inline-flex size-full animate-ping rounded-full bg-primary opacity-60" />
-								<span className="relative inline-flex size-1.5 rounded-full bg-primary" />
+								{connection === "live" ? (
+									<span className="absolute inline-flex size-full animate-ping rounded-full bg-primary opacity-60" />
+								) : null}
+								<span
+									className={
+										connection === "live"
+											? "relative inline-flex size-1.5 rounded-full bg-primary"
+											: connection === "offline"
+												? "relative inline-flex size-1.5 rounded-full bg-negative"
+												: "relative inline-flex size-1.5 rounded-full bg-muted-foreground/60"
+									}
+								/>
 							</span>
-							Live
+							{connection === "live"
+								? "Live"
+								: connection === "offline"
+									? "Offline"
+									: "Syncing"}
 						</span>
 					</div>
 					<div className="mt-2 flex flex-col gap-1 text-[11px] text-muted-foreground">
 						<div className="flex items-center justify-between">
 							<span>Feed</span>
-							<span className="num">mock · {latency} ms</span>
+							<span className="num">
+								{connection === "live" ? `live · ${latency} ms` : "offline"}
+							</span>
 						</div>
 						<div className="flex items-center justify-between">
-							<span>Symbols</span>
-							<span className="num">19</span>
+							<span>Markets</span>
+							<span className="num">{symbolCount}</span>
 						</div>
 					</div>
 				</div>

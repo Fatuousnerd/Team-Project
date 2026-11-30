@@ -1,34 +1,50 @@
-import { useMemo } from "react";
-import { fmtPrice, fmtQty, fmtTime } from "@/lib/mock/format";
-import type { Quote } from "@/lib/mock/types";
+import { useEffect, useMemo, useState } from "react";
+import { fetchOrderBook } from "@/lib/market/api";
+import { fmtPrice, fmtQty, fmtTime } from "@/lib/market/format";
+import { useMarketStore } from "@/lib/market/store";
+import type { OrderBookSnapshot, Quote } from "@/lib/market/types";
 import { cn } from "@/lib/utils";
 
-function sizeAt(price: number, index: number, seed: number) {
-	return Math.abs(Math.sin(price * (index + 1.7) + seed)) * 900 + 40;
-}
-
 export function OrderBook({ quote }: { quote: Quote }) {
+	const [snapshot, setSnapshot] = useState<OrderBookSnapshot | null>(null);
+	const [failed, setFailed] = useState(false);
+
+	useEffect(() => {
+		let alive = true;
+		const load = async () => {
+			try {
+				const book = await fetchOrderBook(quote.symbol);
+				if (alive) {
+					setSnapshot(book);
+					setFailed(false);
+				}
+			} catch {
+				if (alive) setFailed(true);
+			}
+		};
+		void load();
+		const id = window.setInterval(load, 1_500);
+		return () => {
+			alive = false;
+			window.clearInterval(id);
+		};
+	}, [quote.symbol]);
+
 	const { asks, bids, max, spread } = useMemo(() => {
-		const levels = 7;
-		const tick = quote.price * (quote.market === "Crypto" ? 0.00012 : 0.00008);
-		const askLevels = Array.from({ length: levels }, (_, index) => {
-			const price = quote.ask + tick * (levels - index - 1);
-			const size = sizeAt(price, index, 1.3);
-			return { price, size };
-		});
-		const bidLevels = Array.from({ length: levels }, (_, index) => {
-			const price = quote.bid - tick * index;
-			const size = sizeAt(price, index, 4.7);
-			return { price, size };
-		});
-		const all = [...askLevels, ...bidLevels];
+		const rawBids = snapshot?.bids ?? [];
+		const rawAsks = snapshot?.asks ?? [];
+		const fallbackBids =
+			rawBids.length > 0 ? rawBids : [{ price: quote.bid, quantity: 0 }];
+		const fallbackAsks =
+			rawAsks.length > 0 ? rawAsks : [{ price: quote.ask, quantity: 0 }];
+		const levels = [...fallbackBids, ...fallbackAsks];
 		return {
-			asks: askLevels.reverse(),
-			bids: bidLevels,
-			max: Math.max(...all.map((level) => level.size)),
+			bids: fallbackBids,
+			asks: [...fallbackAsks].reverse(),
+			max: Math.max(1, ...levels.map((level) => level.quantity)),
 			spread: quote.ask - quote.bid,
 		};
-	}, [quote.ask, quote.bid, quote.market, quote.price]);
+	}, [snapshot, quote.ask, quote.bid]);
 
 	return (
 		<div className="flex flex-col">
@@ -46,16 +62,16 @@ export function OrderBook({ quote }: { quote: Quote }) {
 					>
 						<span
 							className="absolute inset-y-0 end-0 bg-negative/8"
-							style={{ width: `${(level.size / max) * 100}%` }}
+							style={{ width: `${(level.quantity / max) * 100}%` }}
 						/>
 						<span className="num relative text-negative">
 							{fmtPrice(level.price, quote.market)}
 						</span>
 						<span className="num relative text-end text-muted-foreground">
-							{fmtQty(Math.round(level.size))}
+							{fmtQty(level.quantity)}
 						</span>
 						<span className="num relative text-end text-muted-foreground/70">
-							{fmtQty(Math.round(level.price * level.size))}
+							{fmtQty(level.price * level.quantity)}
 						</span>
 					</div>
 				))}
@@ -78,40 +94,65 @@ export function OrderBook({ quote }: { quote: Quote }) {
 					>
 						<span
 							className="absolute inset-y-0 end-0 bg-primary/8"
-							style={{ width: `${(level.size / max) * 100}%` }}
+							style={{ width: `${(level.quantity / max) * 100}%` }}
 						/>
 						<span className="num relative text-positive">
 							{fmtPrice(level.price, quote.market)}
 						</span>
 						<span className="num relative text-end text-muted-foreground">
-							{fmtQty(Math.round(level.size))}
+							{fmtQty(level.quantity)}
 						</span>
 						<span className="num relative text-end text-muted-foreground/70">
-							{fmtQty(Math.round(level.price * level.size))}
+							{fmtQty(level.price * level.quantity)}
 						</span>
 					</div>
 				))}
 			</div>
+
+			{failed && snapshot === null ? (
+				<p className="px-4 pt-2 text-[10px] text-muted-foreground">
+					Depth unavailable
+				</p>
+			) : null}
 		</div>
 	);
 }
 
+function syntheticTape(quote: Quote) {
+	const now = Date.now();
+	return Array.from({ length: 9 }, (_, index) => {
+		const offset =
+			Math.sin((quote.price + index) * (index + 1)) * quote.price * 0.0004;
+		const buy = Math.sin((quote.price + index) * 2.3) > 0;
+		return {
+			id: `${quote.symbol}-syn-${index}`,
+			price: quote.price + offset,
+			size: Math.abs(Math.sin((quote.price + index) * 3.1)) * 240 + 2,
+			buy,
+			at: now - index * 3_200,
+		};
+	});
+}
+
 export function RecentTrades({ quote }: { quote: Quote }) {
-	const trades = useMemo(() => {
-		const now = Date.now();
-		return Array.from({ length: 9 }, (_, index) => {
-			const offset =
-				Math.sin((quote.price + index) * (index + 1)) * quote.price * 0.0004;
-			const buy = Math.sin((quote.price + index) * 2.3) > 0;
-			return {
-				id: `${quote.symbol}-${index}`,
-				price: quote.price + offset,
-				size: Math.abs(Math.sin((quote.price + index) * 3.1)) * 240 + 2,
-				buy,
-				at: now - index * 3_200,
-			};
-		});
-	}, [quote.price, quote.symbol]);
+	const allTrades = useMarketStore((state) => state.trades);
+	const prints = useMemo(
+		() =>
+			allTrades.filter((trade) => trade.symbol === quote.symbol).slice(0, 9),
+		[allTrades, quote.symbol],
+	);
+	const synthetic = useMemo(() => syntheticTape(quote), [quote]);
+
+	const rows =
+		prints.length > 0
+			? prints.map((trade) => ({
+					id: trade.id,
+					price: trade.price,
+					size: trade.quantity,
+					buy: trade.side === "Buy",
+					at: trade.at,
+				}))
+			: synthetic;
 
 	return (
 		<div className="flex flex-col">
@@ -120,7 +161,7 @@ export function RecentTrades({ quote }: { quote: Quote }) {
 				<span className="text-end">Size</span>
 				<span className="text-end">Time</span>
 			</div>
-			{trades.map((trade) => (
+			{rows.map((trade) => (
 				<div
 					key={trade.id}
 					className="grid h-7 grid-cols-3 items-center px-4 text-xs"
@@ -131,13 +172,18 @@ export function RecentTrades({ quote }: { quote: Quote }) {
 						{fmtPrice(trade.price, quote.market)}
 					</span>
 					<span className="num text-end text-muted-foreground">
-						{fmtQty(Number(trade.size.toFixed(3)))}
+						{fmtQty(Number(trade.size.toFixed(4)))}
 					</span>
 					<span className="num text-end text-muted-foreground/70">
 						{fmtTime(trade.at)}
 					</span>
 				</div>
 			))}
+			{prints.length === 0 ? (
+				<p className="px-4 pt-1 text-[10px] text-muted-foreground">
+					Showing indicative prints until the next trade.
+				</p>
+			) : null}
 		</div>
 	);
 }

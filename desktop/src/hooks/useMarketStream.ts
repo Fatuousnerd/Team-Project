@@ -1,16 +1,13 @@
 import { useEffect } from "react";
-import { useMarketStore } from "@/lib/mock/market-store";
+import { startMarketStream } from "@/lib/market/store";
 
 /**
- * Drives the mock market feed. Prices tick locally so the UI feels live
- * without requiring the Rust API to be running.
+ * Connects the UI to the trading engine once and keeps it subscribed for the
+ * lifetime of the app shell. Snapshots arrive over the WebSocket feed and are
+ * applied to the market store.
  */
-export function useMarketStream(intervalMs = 1500) {
-	const tick = useMarketStore((state) => state.tick);
-
+export function useMarketStream() {
 	useEffect(() => {
-		tick();
-		const id = window.setInterval(tick, intervalMs);
-		return () => window.clearInterval(id);
-	}, [tick, intervalMs]);
+		startMarketStream();
+	}, []);
 }

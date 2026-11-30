@@ -1,20 +1,33 @@
 # Meridian — Desktop UI
 
-Tauri v2 desktop shell for the team trading bot. React 19, TypeScript, Tailwind
-CSS v4, and the shadcn `base-nova` component set.
+Tauri v2 desktop terminal for the paper-trading engine in
+[`../crates/bot`](../crates/bot). React 19, TypeScript, Tailwind CSS v4, and the
+shadcn `base-nova` component set.
 
-This package is currently **UI-only**: it runs on seeded mock data so every
-screen is clickable without the Rust service. The Axum API in
-[`../crates/bot`](../crates/bot) is the intended data source later.
+The app is a client, not a simulator: prices, candles, depth, positions, orders,
+and bot state all come from the Rust engine over REST and WebSocket.
 
 ## Run
+
+Start the engine first:
+
+```sh
+cargo run -p bot
+```
+
+Then the desktop app:
 
 ```sh
 bun install
 bun dev        # browser at http://localhost:1420
 bun start      # Tauri window (compiles src-tauri)
 bun typescript # tsc + production build
+bun lint       # Biome + cargo fmt
 ```
+
+The API base defaults to `http://localhost:3001`. Set `VITE_API_URL` to point
+the UI somewhere else. If the engine is down the connection pill switches to
+offline and the client retries with backoff.
 
 ## Design system
 
@@ -36,14 +49,35 @@ Tailwind through `@theme inline`. Edit tokens there, not in components.
 | ------------------- | ------------------------------------------------------------------------ |
 | `/`                 | Dashboard — equity curve, allocation, positions, watchlist, activity     |
 | `/markets`          | Sortable/filterable instrument table with sparklines                     |
-| `/markets/:symbol`  | Chart + order ticket + order book + time & sales                         |
+| `/markets/:symbol`  | Chart + order ticket + live order book + time & sales                    |
 | `/portfolio`        | Positions, allocation, account switching                                 |
 | `/orders`           | Order history with inline cancel                                         |
-| `/strategies`       | Bot cards, pause/resume, create-draft dialog                             |
-| `/settings`         | Appearance, trading defaults, feed info, notifications                   |
+| `/strategies`       | Bot cards, pause/resume, create-strategy dialog                          |
+| `/settings`         | Appearance, trading defaults, notifications                              |
 
 `⌘K` / `Ctrl+K` opens the command palette (pages + all symbols). The sidebar
 collapses to icons (`⌘B`). Toasts confirm every paper action.
+
+## Data layer
+
+```text
+src/lib/market/
+├─ api.ts     # REST calls, WebSocket stream, API -> UI mappers
+├─ store.ts   # Zustand store: quotes, accounts, positions, orders, bots
+├─ derive.ts  # selectors and derived stats
+├─ format.ts  # currency/percent/price formatting
+└─ types.ts   # UI-facing Quote/Position/Order/Strategy shapes
+```
+
+- `startMarketStream()` opens `/ws/stream` once and applies each `snapshot`
+  frame to the store. It also performs an initial `GET /snapshot` so the first
+  paint is populated even before the socket connects.
+- `placeOrder`, `cancelOrder`, `toggleStrategy`, and `addStrategy` call the
+  engine and refresh the snapshot.
+- `PriceChart` polls `/candles/:symbol`; `OrderBook` polls `/orderbook/:symbol`;
+  the time & sales panel uses the newest fills from the snapshot.
+- Only manual accounts are selectable in the UI. Bot sleeves are surfaced
+  through the `/bots` cards, while their fills still appear in the tape.
 
 ## Source layout
 
@@ -53,35 +87,16 @@ src/
 ├─ components/ui/      # shadcn primitives (generated, do not hand-edit)
 ├─ hooks/              # useMarketStream, useTheme
 ├─ layouts/AppShell.tsx
-├─ lib/mock/           # Types, seeded fixtures, Zustand store, formatting
+├─ lib/market/         # API client, Zustand store, types, formatting
 ├─ lib/router.tsx      # Hash router (safer for packaged Tauri builds)
 └─ pages/              # One file per route
 ```
 
-## Mock data layer
-
-- `lib/mock/data.ts` — seeded instruments, quotes, candles, equity curves,
-  positions, orders, strategies. Deterministic per symbol/timeframe.
-- `lib/mock/market-store.ts` — Zustand store. Ticks prices every 1.5s, places
-  and cancels paper orders, toggles strategies, records activity.
-- `lib/mock/format.ts` — currency/percent/price formatting, market-aware
-  decimals.
-
-To move to the real API:
-
-1. Replace the tick loop with the `/ws/prices` feed and `GET /markets`.
-2. Swap `placeOrder` / `cancelOrder` for `POST /orders` and `DELETE /orders/:id`.
-3. Keep the selectors in `derive.ts`; they only depend on the `Quote`/`Position`
-   shapes, which mirror `crates/bot/src/types.rs`.
-
 ## Notes
 
-- Supabase auth from the original starter was removed — the app opens straight
-  to the dashboard. Re-add a login gate (and `@supabase/supabase-js`) only when
-  the auth flow is actually needed.
-- Settings switches are presentation-only placeholders; wire them to a config
-  store or Tauri store plugin when needed.
-- The starter's `components/ai-elements` folder, unused auth helpers, and their
-  AI, Supabase, and node-flow packages have been removed. Some unused shadcn
-  primitives remain in `components/ui`, so their dependencies (carousel, drawer,
-  calendar, OTP, resizable panels) stay until those components are dropped.
+- The engine is the single source of truth. There is no local price simulator
+  left in the desktop package.
+- Settings switches are presentation-only for the demo; wire them to a config
+  store or Tauri store plugin when persistence is needed.
+- Tauri `csp` is disabled so the packaged app can reach `localhost:3001` during
+  development.

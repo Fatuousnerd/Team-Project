@@ -1,7 +1,7 @@
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
-import { allocationByMarket } from "@/lib/mock/derive";
-import { fmtMoney } from "@/lib/mock/format";
-import { useMarketStore } from "@/lib/mock/market-store";
+import { allocationByMarket } from "@/lib/market/derive";
+import { fmtMoney } from "@/lib/market/format";
+import { useMarketStore } from "@/lib/market/store";
 
 const COLORS = ["var(--chart-1)", "var(--chart-4)", "var(--chart-5)"];
 

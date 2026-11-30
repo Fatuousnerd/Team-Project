@@ -3,8 +3,8 @@ import { ArrowDownRight, ArrowUpRight, Minus } from "lucide-react";
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
-import { fmtMoney, fmtPct } from "@/lib/mock/format";
-import type { MarketType, OrderStatus } from "@/lib/mock/types";
+import { fmtMoney, fmtPct } from "@/lib/market/format";
+import type { MarketType, OrderStatus } from "@/lib/market/types";
 import { cn } from "@/lib/utils";
 
 export function Sparkline({

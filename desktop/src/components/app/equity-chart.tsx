@@ -9,13 +9,20 @@ import {
 	XAxis,
 	YAxis,
 } from "recharts";
-import { type EquityRange, makeEquityCurve } from "@/lib/mock/data";
-import { fmtCompact, fmtMoney } from "@/lib/mock/format";
+import { makeEquityCurve } from "@/lib/market/derive";
+import { fmtCompact, fmtMoney } from "@/lib/market/format";
+import type { Account, EquityRange } from "@/lib/market/types";
 
 const AXIS_TICK = { fill: "var(--muted-foreground)", fontSize: 11 };
 
-export function EquityChart({ range }: { range: EquityRange }) {
-	const data = useMemo(() => makeEquityCurve(range), [range]);
+export function EquityChart({
+	range,
+	account,
+}: {
+	range: EquityRange;
+	account: Account;
+}) {
+	const data = useMemo(() => makeEquityCurve(range, account), [range, account]);
 	const { min, max } = useMemo(() => {
 		const values = data.flatMap((point) => [point.value, point.benchmark]);
 		const low = Math.min(...values);

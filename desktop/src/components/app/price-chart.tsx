@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
 	Area,
 	Bar,
@@ -9,9 +9,9 @@ import {
 	XAxis,
 	YAxis,
 } from "recharts";
-import { makeCandles } from "@/lib/mock/data";
-import { fmtDateTime, fmtPrice } from "@/lib/mock/format";
-import type { MarketType, Timeframe } from "@/lib/mock/types";
+import { fetchCandles } from "@/lib/market/api";
+import { fmtDateTime, fmtPrice } from "@/lib/market/format";
+import type { Candle, MarketType, Timeframe } from "@/lib/market/types";
 
 const AXIS_TICK = { fill: "var(--muted-foreground)", fontSize: 11 };
 
@@ -24,17 +24,48 @@ export function PriceChart({
 	market: MarketType;
 	timeframe: Timeframe;
 }) {
-	const data = useMemo(
-		() => makeCandles(symbol, timeframe),
-		[symbol, timeframe],
+	const [data, setData] = useState<Candle[]>([]);
+	const [failed, setFailed] = useState(false);
+
+	useEffect(() => {
+		let alive = true;
+		const load = async () => {
+			try {
+				const rows = await fetchCandles(symbol, timeframe, 160);
+				if (alive) {
+					setData(rows);
+					setFailed(false);
+				}
+			} catch {
+				if (alive) setFailed(true);
+			}
+		};
+		void load();
+		const id = window.setInterval(load, 10_000);
+		return () => {
+			alive = false;
+			window.clearInterval(id);
+		};
+	}, [symbol, timeframe]);
+
+	const positive = useMemo(
+		() =>
+			data.length > 0 ? data[data.length - 1].close >= data[0].close : true,
+		[data],
 	);
-	const positive =
-		data.length > 0 ? data[data.length - 1].close >= data[0].close : true;
 	const color = positive ? "var(--positive)" : "var(--negative)";
-	const volumeMax = data.reduce(
-		(max, candle) => Math.max(max, candle.volume),
-		0,
+	const volumeMax = useMemo(
+		() => data.reduce((max, candle) => Math.max(max, candle.volume), 0),
+		[data],
 	);
+
+	if (data.length === 0) {
+		return (
+			<div className="flex h-[320px] items-center justify-center text-xs text-muted-foreground">
+				{failed ? "Price history unavailable" : "Loading price history…"}
+			</div>
+		);
+	}
 
 	return (
 		<div className="h-[320px] w-full">

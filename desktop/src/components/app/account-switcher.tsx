@@ -5,8 +5,8 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "@/components/ui/select";
-import { fmtMoney } from "@/lib/mock/format";
-import { useMarketStore } from "@/lib/mock/market-store";
+import { fmtMoney } from "@/lib/market/format";
+import { useMarketStore } from "@/lib/market/store";
 
 export function AccountSwitcher() {
 	const accounts = useMarketStore((state) => state.accounts);
@@ -26,7 +26,7 @@ export function AccountSwitcher() {
 			<SelectContent align="end">
 				{accounts.map((account) => (
 					<SelectItem key={account.id} value={account.id}>
-						{account.name} · {fmtMoney(account.balance, { whole: true })}
+						{account.name} · {fmtMoney(account.equity, { whole: true })}
 					</SelectItem>
 				))}
 			</SelectContent>

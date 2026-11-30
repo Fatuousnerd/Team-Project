@@ -16,9 +16,9 @@ import {
 	TooltipContent,
 	TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { fmtDateTime, fmtPrice, fmtQty } from "@/lib/mock/format";
-import { useMarketStore } from "@/lib/mock/market-store";
-import type { Order } from "@/lib/mock/types";
+import { fmtDateTime, fmtPrice, fmtQty } from "@/lib/market/format";
+import { useMarketStore } from "@/lib/market/store";
+import type { Order } from "@/lib/market/types";
 
 export function OrdersTable({
 	orders,
@@ -29,11 +29,17 @@ export function OrdersTable({
 }) {
 	const cancelOrder = useMarketStore((state) => state.cancelOrder);
 
-	const handleCancel = (order: Order) => {
-		cancelOrder(order.id);
-		toast.info(`Order cancelled`, {
-			description: `${order.side} ${fmtQty(order.quantity)} ${order.symbol} · paper account`,
-		});
+	const handleCancel = async (order: Order) => {
+		try {
+			await cancelOrder(order.id);
+			toast.info(`Order cancelled`, {
+				description: `${order.side} ${fmtQty(order.quantity)} ${order.symbol} · paper account`,
+			});
+		} catch (error) {
+			toast.error("Could not cancel order", {
+				description: error instanceof Error ? error.message : undefined,
+			});
+		}
 	};
 
 	return (
@@ -89,7 +95,7 @@ export function OrdersTable({
 											<Button
 												variant="ghost"
 												size="icon-xs"
-												onClick={() => handleCancel(order)}
+												onClick={() => void handleCancel(order)}
 												aria-label={`Cancel ${order.symbol} order`}
 											>
 												<X className="size-3.5" />

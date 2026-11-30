@@ -13,15 +13,41 @@ async fn main() {
 
     let state = Arc::new(AppState::new());
     state.engine.seed_accounts();
+    state.seed_bots();
 
-    // Background task: simulate live price movement every 500ms so the GUIs
-    // have streaming mock data before a real market-data API is connected.
-    let market = state.market.clone();
+    // Prime the books and account equity before the first request.
+    {
+        let market = state.market.read().unwrap();
+        state.engine.refresh_liquidity(&market);
+        state.engine.mark_to_market(&market);
+    }
+
+    // Simulation loop: prices, candles, liquidity, equity, then bots.
+    let ticker = state.clone();
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(500));
+        let mut interval = tokio::time::interval(Duration::from_millis(250));
         loop {
             interval.tick().await;
-            market.write().unwrap().tick();
+
+            {
+                let mut market = ticker.market.write().unwrap();
+                market.tick();
+            }
+            {
+                let market = ticker.market.read().unwrap();
+                ticker.candles.write().unwrap().update(&market);
+                ticker.engine.refresh_liquidity(&market);
+                ticker.engine.mark_to_market(&market);
+            }
+            {
+                let market = ticker.market.read().unwrap();
+                let candles = ticker.candles.read().unwrap();
+                ticker
+                    .bots
+                    .write()
+                    .unwrap()
+                    .run_tick(&ticker.engine, &market, &candles);
+            }
         }
     });
 
