@@ -8,7 +8,8 @@ use crate::db::Db;
 use crate::error::AppResult;
 use crate::market::MockMarket;
 use crate::model::TradingEngine;
-use crate::types::{CashTransaction, OrderStatus};
+use crate::types::{Account, CashTransaction, OrderStatus};
+use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -78,11 +79,67 @@ impl AppState {
         self.db.seed_demo(&self.engine).await
     }
 
-    /// Create the default bot sleeves.
-    pub fn seed_bots(&self) {
-        let mut bots = self.bots.write().unwrap();
-        if bots.bots.is_empty() {
+    /// Load persisted bot sleeves. On a fresh database, create the default
+    /// sleeves and write them back so the next start restores the same ones.
+    pub async fn restore_or_seed_bots(&self) -> AppResult<()> {
+        let records = self.db.load_bots().await?;
+        if !records.is_empty() {
+            let runner = BotRunner::restore(records, &self.engine);
+            if !runner.bots.is_empty() {
+                let count = runner.bots.len();
+                *self.bots.write().unwrap() = runner;
+                tracing::info!(bots = count, "restored bot sleeves from Postgres");
+                return Ok(());
+            }
+            tracing::warn!("bot rows existed but none could be restored; seeding defaults");
+        }
+
+        {
+            let mut bots = self.bots.write().unwrap();
             *bots = BotRunner::new(&self.engine);
         }
+        self.persist_bots().await?;
+        tracing::info!("seeded default bot sleeves");
+        Ok(())
+    }
+
+    /// Persist one sleeve and its account/positions immediately (used after an
+    /// operator pauses, resumes, or creates a bot).
+    pub async fn persist_bot(&self, id: Uuid) -> AppResult<()> {
+        let pair = {
+            let bots = self.bots.read().unwrap();
+            bots.bots.iter().find(|bot| bot.id == id).and_then(|bot| {
+                self.engine
+                    .account(bot.account_id)
+                    .map(|account| (account, bot.record()))
+            })
+        };
+        if let Some((account, record)) = pair {
+            self.db.persist_account(&account).await?;
+            self.db.persist_bot(&record).await?;
+        }
+        Ok(())
+    }
+
+    /// Periodic checkpoint for every sleeve: cash, positions, counters, status,
+    /// and the sparkline sample. The matching book is still rebuilt in memory,
+    /// so open bot orders do not survive (they are cancelled on restore).
+    pub async fn persist_bots(&self) -> AppResult<()> {
+        let pairs: Vec<(Account, crate::db::DbBot)> = {
+            let bots = self.bots.read().unwrap();
+            bots.bots
+                .iter()
+                .filter_map(|bot| {
+                    self.engine
+                        .account(bot.account_id)
+                        .map(|account| (account, bot.record()))
+                })
+                .collect()
+        };
+        for (account, record) in pairs {
+            self.db.persist_account(&account).await?;
+            self.db.persist_bot(&record).await?;
+        }
+        Ok(())
     }
 }

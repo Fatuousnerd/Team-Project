@@ -1,5 +1,8 @@
 # Meridian — Team-Project
 
+> Presenting this? Read [REPORT.md](REPORT.md) first — it is the long-form
+> walkthrough of the flow, the code, and the design decisions.
+
 A paper-trading terminal for a school demo. A Rust engine simulates a live
 market and runs a handful of automated strategies; a Tauri + React desktop app
 streams that engine, signs users in, and keeps their paper accounts in a local
@@ -65,7 +68,8 @@ locally and stays valid across restarts.
 - Per-user paper accounts with cash deposits and withdrawals that persist in
   Postgres.
 - Six bot sleeves with different styles: momentum, mean reversion, breakout,
-  noise/scalping, FX carry, and a two-sided market maker.
+  noise/scalping, FX carry, and a two-sided market maker. Their cash, positions,
+  status, and counters are checkpointed to Postgres and survive restarts.
 - Live fills, positions, P&L, equity, order history, and an activity feed.
 
 Everything is simulated and stored on this machine. Prices are not investment

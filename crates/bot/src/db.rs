@@ -27,6 +27,26 @@ pub struct DbUser {
     pub created_at: DateTime<Utc>,
 }
 
+/// One persisted bot sleeve. Kept separate from `bots::Bot` so the database
+/// layer does not need to know how the strategy loop is implemented.
+#[derive(Debug, Clone)]
+pub struct DbBot {
+    pub id: Uuid,
+    pub account_id: Uuid,
+    pub name: String,
+    pub strategy: String,
+    pub symbols: String,
+    pub cadence_ms: i64,
+    pub risk: f64,
+    pub status: String,
+    pub cursor: i32,
+    pub trades: i64,
+    pub wins: i64,
+    pub closed: i64,
+    pub last_action: String,
+    pub spark: String,
+}
+
 #[derive(Clone)]
 pub struct Db {
     pool: PgPool,
@@ -175,10 +195,10 @@ impl Db {
             .into_iter()
             .map(|row| -> AppResult<Account> {
                 let balance: Decimal = row.try_get("balance")?;
-                let owner_id: Uuid = row.try_get("user_id")?;
+                let owner_id: Option<Uuid> = row.try_get("user_id")?;
                 Ok(Account {
                     id: row.try_get("id")?,
-                    owner_id: Some(owner_id),
+                    owner_id,
                     name: row.try_get("name")?,
                     kind: row.try_get("kind")?,
                     balance,
@@ -218,13 +238,9 @@ impl Db {
     }
 
     /// Insert or update an account together with its current positions.
+    /// `owner_id` is null for bot sleeves, which share the account table with
+    /// user accounts but never appear in a user's account list.
     pub async fn persist_account(&self, account: &Account) -> AppResult<()> {
-        let Some(user_id) = account.owner_id else {
-            return Err(AppError::Internal(
-                "refusing to persist an account without an owner".to_string(),
-            ));
-        };
-
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "insert into trading_accounts
@@ -238,7 +254,7 @@ impl Db {
                 realized_pnl = excluded.realized_pnl",
         )
         .bind(account.id)
-        .bind(user_id)
+        .bind(account.owner_id)
         .bind(&account.name)
         .bind(&account.kind)
         .bind(account.balance)
@@ -411,6 +427,82 @@ impl Db {
         .bind(&transaction.kind)
         .bind(transaction.amount)
         .bind(transaction.created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    // ----- bot sleeves -----
+
+    pub async fn load_bots(&self) -> AppResult<Vec<DbBot>> {
+        let rows = sqlx::query(
+            "select id, account_id, name, strategy, symbols, cadence_ms, risk,
+                    status, cursor, trades, wins, closed, last_action, spark
+             from bot_sleeves order by created_at",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut bots = Vec::with_capacity(rows.len());
+        for row in rows {
+            bots.push(DbBot {
+                id: row.try_get("id")?,
+                account_id: row.try_get("account_id")?,
+                name: row.try_get("name")?,
+                strategy: row.try_get("strategy")?,
+                symbols: row.try_get("symbols")?,
+                cadence_ms: row.try_get("cadence_ms")?,
+                risk: row.try_get("risk")?,
+                status: row.try_get("status")?,
+                cursor: row.try_get("cursor")?,
+                trades: row.try_get("trades")?,
+                wins: row.try_get("wins")?,
+                closed: row.try_get("closed")?,
+                last_action: row.try_get("last_action")?,
+                spark: row.try_get("spark")?,
+            });
+        }
+        Ok(bots)
+    }
+
+    /// Insert or update a bot sleeve's operator-visible state. The sleeve's
+    /// cash and positions live in `trading_accounts` / `positions` and are
+    /// written by `persist_account`.
+    pub async fn persist_bot(&self, bot: &DbBot) -> AppResult<()> {
+        sqlx::query(
+            "insert into bot_sleeves
+                (id, account_id, name, strategy, symbols, cadence_ms, risk,
+                 status, cursor, trades, wins, closed, last_action, spark)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+             on conflict (id) do update set
+                account_id = excluded.account_id,
+                name = excluded.name,
+                strategy = excluded.strategy,
+                symbols = excluded.symbols,
+                cadence_ms = excluded.cadence_ms,
+                risk = excluded.risk,
+                status = excluded.status,
+                cursor = excluded.cursor,
+                trades = excluded.trades,
+                wins = excluded.wins,
+                closed = excluded.closed,
+                last_action = excluded.last_action,
+                spark = excluded.spark",
+        )
+        .bind(bot.id)
+        .bind(bot.account_id)
+        .bind(&bot.name)
+        .bind(&bot.strategy)
+        .bind(&bot.symbols)
+        .bind(bot.cadence_ms)
+        .bind(bot.risk)
+        .bind(&bot.status)
+        .bind(bot.cursor)
+        .bind(bot.trades)
+        .bind(bot.wins)
+        .bind(bot.closed)
+        .bind(&bot.last_action)
+        .bind(&bot.spark)
         .execute(&self.pool)
         .await?;
         Ok(())

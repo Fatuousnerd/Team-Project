@@ -89,3 +89,30 @@ create table if not exists cash_transactions (
 
 create index if not exists cash_transactions_account_time_idx
     on cash_transactions (account_id, created_at desc);
+
+-- Bot sleeves are persisted too. Their accounts live in `trading_accounts`
+-- with a null `user_id`; `bot_sleeves` carries the strategy state. The matching
+-- book itself stays ephemeral (see state.rs hydration).
+alter table trading_accounts alter column user_id drop not null;
+
+create table if not exists bot_sleeves (
+    id uuid primary key,
+    account_id uuid not null unique references trading_accounts (id) on delete cascade,
+    name text not null,
+    strategy text not null,
+    symbols text not null,
+    cadence_ms bigint not null,
+    risk double precision not null,
+    status text not null,
+    cursor integer not null default 0,
+    trades bigint not null default 0,
+    wins bigint not null default 0,
+    closed bigint not null default 0,
+    last_action text not null default '',
+    spark text not null default '',
+    created_at timestamptz not null default now()
+);
+
+create index if not exists bot_sleeves_account_idx
+    on bot_sleeves (account_id);
+

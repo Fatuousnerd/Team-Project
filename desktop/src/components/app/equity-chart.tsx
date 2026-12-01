@@ -71,10 +71,19 @@ export function EquityChart({
 						orientation="right"
 						axisLine={false}
 						tickLine={false}
-						width={56}
+						width={64}
 						tick={AXIS_TICK}
 						domain={[min, max]}
-						tickFormatter={(value) => `$${fmtCompact(Number(value))}`}
+						tickFormatter={(value) => {
+							const amount = Number(value);
+							if (Math.abs(amount) >= 1_000_000) {
+								return `$${(amount / 1_000_000).toFixed(3)}M`;
+							}
+							if (Math.abs(amount) >= 10_000) {
+								return `$${Math.round(amount / 1_000)}k`;
+							}
+							return `$${fmtCompact(amount)}`;
+						}}
 					/>
 					<Tooltip
 						cursor={{ stroke: "var(--border)" }}
@@ -102,7 +111,7 @@ export function EquityChart({
 						]}
 					/>
 					<Area
-						type="monotone"
+						type="linear"
 						dataKey="value"
 						stroke="var(--chart-1)"
 						strokeWidth={1.9}

@@ -85,8 +85,10 @@ the matching book is rebuilt from scratch.
 
 - `auth.rs` hashes passwords with Argon2 and issues 30-day session tokens. Only
   a SHA-256 hash of each token is stored in Postgres.
-- `db.rs` mirrors users, sessions, accounts, positions, orders, fills, and cash
-  movements to the local Supabase database. Bot sleeves stay in memory.
+- `db.rs` mirrors users, sessions, accounts, positions, orders, fills, cash
+  movements, and bot-sleeve state to the local Supabase database. Sleeves are
+  checkpointed every five seconds and after an operator action; their resting
+  quotes are not persisted because the book is rebuilt from live prices.
 - Every protected request uses `Authorization: Bearer <token>`. The WebSocket
   stream takes the token as `?token=...`.
 - User snapshots are scoped: `/snapshot`, `/accounts`, `/orders`, and `/trades`

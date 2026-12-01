@@ -77,7 +77,7 @@ collapses to icons (`⌘B`). Toasts confirm every paper action.
 src/lib/market/
 ├─ api.ts     # REST calls, auth, WebSocket stream, API -> UI mappers
 ├─ store.ts   # Zustand: session, quotes, accounts, positions, orders, cash
-├─ derive.ts  # selectors, equity bridge, derived stats
+├─ derive.ts  # selectors, modelled equity curve, derived stats
 ├─ format.ts  # currency/percent/price formatting
 └─ types.ts   # UI-facing Quote/Position/Order/Strategy/User shapes
 ```

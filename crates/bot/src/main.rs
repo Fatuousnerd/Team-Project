@@ -28,7 +28,10 @@ async fn main() {
         .seed_demo()
         .await
         .expect("could not seed the demo account");
-    state.seed_bots();
+    state
+        .restore_or_seed_bots()
+        .await
+        .expect("could not restore bot sleeves from Postgres");
 
     // Prime the books and account equity before the first request.
     {
@@ -41,8 +44,10 @@ async fn main() {
     let ticker = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_millis(250));
+        let mut ticks: u64 = 0;
         loop {
             interval.tick().await;
+            ticks = ticks.wrapping_add(1);
 
             {
                 let mut market = ticker.market.write().unwrap();
@@ -62,6 +67,15 @@ async fn main() {
                     .write()
                     .unwrap()
                     .run_tick(&ticker.engine, &market, &candles);
+            }
+
+            // Checkpoint sleeves to Postgres roughly every five seconds. This
+            // keeps balances, positions, counters, and status across restarts
+            // without writing six accounts on every 250 ms tick.
+            if ticks.is_multiple_of(20) {
+                if let Err(error) = ticker.persist_bots().await {
+                    tracing::warn!("could not persist bot sleeves: {error:?}");
+                }
             }
         }
     });

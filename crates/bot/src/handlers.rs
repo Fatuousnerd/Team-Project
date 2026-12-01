@@ -289,6 +289,7 @@ async fn create_bot(
         .unwrap()
         .create(request, &state.engine)
         .ok_or_else(|| AppError::Internal("could not create bot".to_string()))?;
+    state.persist_bot(id).await?;
     let bots = state.bots.read().unwrap().list(&state.engine);
     let bot = bots
         .into_iter()
@@ -308,6 +309,7 @@ async fn toggle_bot(
     if !found {
         return Err(AppError::NotFound(format!("Bot {id} not found")));
     }
+    state.persist_bot(id).await?;
     let bots = state.bots.read().unwrap().list(&state.engine);
     let bot = bots
         .into_iter()

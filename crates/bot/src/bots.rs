@@ -6,6 +6,7 @@
 //! Nothing here is meant to be profitable.
 
 use crate::candles::{CandleStore, Interval};
+use crate::db::DbBot;
 use crate::market::MockMarket;
 use crate::model::TradingEngine;
 use crate::types::*;
@@ -30,6 +31,13 @@ impl BotStatus {
         match self {
             Self::Running => "running",
             Self::Paused => "paused",
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        match value.to_ascii_lowercase().as_str() {
+            "paused" => Self::Paused,
+            _ => Self::Running,
         }
     }
 }
@@ -129,6 +137,36 @@ impl Bot {
             spark,
         }
     }
+
+    /// Flatten the sleeve into the row shape stored in `bot_sleeves`.
+    pub fn record(&self) -> DbBot {
+        DbBot {
+            id: self.id,
+            account_id: self.account_id,
+            name: self.name.clone(),
+            strategy: self.strategy.as_str().to_string(),
+            symbols: self
+                .symbols
+                .iter()
+                .map(|symbol| symbol.0.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+            cadence_ms: self.cadence.as_millis() as i64,
+            risk: self.risk,
+            status: self.status.as_str().to_string(),
+            cursor: self.cursor as i32,
+            trades: self.trades as i64,
+            wins: self.wins as i64,
+            closed: self.closed as i64,
+            last_action: self.last_action.clone(),
+            spark: self
+                .spark
+                .iter()
+                .map(|value| value.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -175,6 +213,66 @@ impl Default for BotRunner {
 }
 
 impl BotRunner {
+    /// Rebuild sleeves from persisted rows. Records whose account no longer
+    /// exists (or whose strategy/symbols cannot be parsed) are skipped rather
+    /// than aborting hydration.
+    pub fn restore(records: Vec<DbBot>, engine: &TradingEngine) -> Self {
+        let mut bots = Vec::new();
+        for record in records {
+            let Some(strategy) = BotStrategy::parse(&record.strategy) else {
+                tracing::warn!(bot = %record.id, "skipping bot with unknown strategy");
+                continue;
+            };
+            let Some(account) = engine.account(record.account_id) else {
+                tracing::warn!(bot = %record.id, "skipping bot with missing account");
+                continue;
+            };
+            let symbols: Vec<Symbol> = record
+                .symbols
+                .split(',')
+                .map(str::trim)
+                .filter(|symbol| !symbol.is_empty())
+                .map(Symbol::new)
+                .collect();
+            if symbols.is_empty() {
+                tracing::warn!(bot = %record.id, "skipping bot with no symbols");
+                continue;
+            }
+            let mut spark: VecDeque<f64> = record
+                .spark
+                .split(',')
+                .filter_map(|value| value.trim().parse::<f64>().ok())
+                .collect();
+            if spark.is_empty() {
+                spark.push_back(account.equity.to_f64().unwrap_or(BOT_BALANCE as f64));
+            }
+            while spark.len() > 32 {
+                spark.pop_front();
+            }
+            bots.push(Bot {
+                id: record.id,
+                name: record.name,
+                strategy,
+                account_id: record.account_id,
+                symbols,
+                status: BotStatus::parse(&record.status),
+                cadence: Duration::from_millis(record.cadence_ms.max(250) as u64),
+                risk: record.risk,
+                last_run: Instant::now(),
+                cursor: record.cursor.max(0) as usize,
+                trades: record.trades.max(0) as u64,
+                wins: record.wins.max(0) as u64,
+                closed: record.closed.max(0) as u64,
+                last_action: record.last_action,
+                spark,
+            });
+        }
+        Self {
+            bots,
+            rng: StdRng::seed_from_u64(7),
+        }
+    }
+
     pub fn new(engine: &TradingEngine) -> Self {
         use BotStatus::{Paused, Running};
         use BotStrategy::{Breakout, MeanReversion, Momentum, Noise, Quoter};
@@ -655,5 +753,36 @@ mod tests {
         let id = runner.bots[0].id;
         assert!(runner.toggle(id));
         assert_eq!(runner.bots[0].status, BotStatus::Paused);
+    }
+
+    #[test]
+    fn sleeves_round_trip_through_records() {
+        let engine = TradingEngine::new();
+        let mut runner = BotRunner::new(&engine);
+        runner.bots[0].trades = 12;
+        runner.bots[0].wins = 7;
+        runner.bots[0].closed = 9;
+        runner.bots[0].cursor = 3;
+        runner.bots[0].last_action = "Bought 10 AAPL".to_string();
+        runner.bots[0].spark.push_back(25_100.0);
+        runner.bots[1].status = BotStatus::Paused;
+
+        let records: Vec<DbBot> = runner.bots.iter().map(Bot::record).collect();
+        let restored = BotRunner::restore(records, &engine);
+
+        assert_eq!(restored.bots.len(), runner.bots.len());
+        for (before, after) in runner.bots.iter().zip(restored.bots.iter()) {
+            assert_eq!(before.id, after.id);
+            assert_eq!(before.account_id, after.account_id);
+            assert_eq!(before.strategy, after.strategy);
+            assert_eq!(before.status, after.status);
+            assert_eq!(before.symbols, after.symbols);
+            assert_eq!(before.cursor, after.cursor);
+            assert_eq!(before.trades, after.trades);
+            assert_eq!(before.wins, after.wins);
+            assert_eq!(before.closed, after.closed);
+            assert_eq!(before.last_action, after.last_action);
+            assert_eq!(before.spark, after.spark);
+        }
     }
 }
