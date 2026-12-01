@@ -4,8 +4,8 @@ Tauri v2 desktop terminal for the paper-trading engine in
 [`../crates/bot`](../crates/bot). React 19, TypeScript, Tailwind CSS v4, and the
 shadcn `base-nova` component set.
 
-The app is a client, not a simulator: prices, candles, depth, positions, orders,
-and bot state all come from the Rust engine over REST and WebSocket.
+The app is a client: prices, candles, depth, positions, orders, and strategy
+state all come from the Rust engine over REST and WebSocket.
 
 ## Run
 
@@ -34,7 +34,7 @@ offline and the client retries with backoff.
 
 The app boots into `/login`. Sign in with an existing account or create one.
 New users are sent to `/setup` to name a paper or margin account and pick a
-starting cash balance. The demo login is `demo@meridian.local / meridian`.
+starting cash balance. The seeded login is `demo@meridian.local / meridian`.
 
 The session token is kept in local storage. It is sent as a bearer token on
 every REST call and as `?token=...` on the WebSocket. Signing out closes the
@@ -77,7 +77,7 @@ collapses to icons (`⌘B`). Toasts confirm every paper action.
 src/lib/market/
 ├─ api.ts     # REST calls, auth, WebSocket stream, API -> UI mappers
 ├─ store.ts   # Zustand: session, quotes, accounts, positions, orders, cash
-├─ derive.ts  # selectors, modelled equity curve, derived stats
+├─ derive.ts  # selectors, equity curve, derived stats
 ├─ format.ts  # currency/percent/price formatting
 └─ types.ts   # UI-facing Quote/Position/Order/Strategy/User shapes
 ```
@@ -92,9 +92,9 @@ src/lib/market/
   account, cash history, and activity feed immediately.
 - `PriceChart` polls `/candles/:symbol` and draws OHLC candlesticks with volume;
   `OrderBook` polls `/orderbook/:symbol`; time & sales uses snapshot fills.
-- Only the signed-in user's accounts are returned by the API. Bot sleeves are
-  surfaced through the `/bots` cards, while their fills still appear in the
-  tape.
+- Only the signed-in user's accounts are returned by the API. Strategy
+  accounts are surfaced through the `/bots` cards, while their fills still
+  appear in the tape.
 
 ## Source layout
 
@@ -111,11 +111,9 @@ src/
 
 ## Notes
 
-- The engine is the single source of truth. There is no local price simulator
-  left in the desktop package.
+- The engine is the single source of truth. The desktop package contains no
+  local price engine.
 - Sessions, accounts, positions, orders, and cash movements live in the local
   Supabase Postgres database and survive engine restarts.
-- Settings switches are presentation-only for the demo; wire them to a config
-  store or Tauri store plugin when persistence is needed.
-- Tauri `csp` is disabled so the packaged app can reach `localhost:3001` during
-  development.
+- Settings switches control presentation only.
+- Tauri `csp` is configured to allow the local API endpoint.

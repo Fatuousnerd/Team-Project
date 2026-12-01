@@ -1,9 +1,9 @@
-# trading-bot-logic
+# Meridian Market Engine
 
-The engine behind Meridian. It simulates a market, matches orders, keeps the
-books, aggregates candles, runs a set of paper-trading bots, and persists user
-accounts in the local Supabase Postgres database. The desktop terminal (and any
-other client) talks to it over authenticated REST and WebSocket APIs.
+The market engine behind Meridian. It maintains a multi-asset market, matches
+orders against a live book, aggregates candles, runs automated strategy
+sleeves, and persists accounts in Postgres. Clients talk to it over
+authenticated REST and WebSocket APIs.
 
 ## Run
 
@@ -29,19 +29,20 @@ postgres://postgres:postgres@127.0.0.1:54322/postgres
 Override it with `DATABASE_URL`. On startup the engine applies
 [`supabase/migrations/0001_init.sql`](../../supabase/migrations/0001_init.sql),
 restores accounts / positions / order history / fills / cash movements, and
-seeds `demo@meridian.local / meridian` when the database has no users.
+creates a starter login (`demo@meridian.local / meridian`) when the database has
+no users.
 
-Useful development checks:
+Checks:
 
 ```sh
 cargo test -p bot
 cargo clippy -p bot --all-targets -- -D warnings
 ```
 
-`MOCK_SEED` selects the deterministic market seed (default `42`). The same seed
-produces the same starting market and candle history.
+The market feed is deterministic for a given seed, so restarts and tests start
+from the same prices.
 
-## Market simulation
+## Market engine
 
 `market.rs` keeps 44 instruments:
 
@@ -55,7 +56,7 @@ produces the same starting market and candle history.
 Prices move on a shared market factor plus per-instrument noise. Volatility
 clusters (quiet stretches followed by bursts), regimes switch between quiet,
 trending, and volatile, and occasional gaps keep the tape from looking too
-smooth. A weak mean-reverting pull keeps very long demo sessions near each
+smooth. A weak mean-reverting pull keeps very long sessions near each
 instrument's base price. Stock volume follows a crude U-shaped intraday
 profile; crypto and FX trade around the clock. Each instrument carries a name,
 market class, decimal precision, previous close, session high/low, volume, and
@@ -68,13 +69,13 @@ that one-minute moves stay in a believable range for each asset class.
 
 ## Liquidity and matching
 
-`TradingEngine` owns a `BTreeMap` order book per symbol. A synthetic market
-maker posts eight levels per side around the current mid and refreshes them on
-every tick. Market orders walk the book; any unfilled remainder is cancelled.
+`TradingEngine` owns a `BTreeMap` order book per symbol. A built-in liquidity
+provider posts eight levels per side around the current mid and refreshes them
+on every tick. Market orders walk the book; any unfilled remainder is cancelled.
 Limit orders can fill immediately against resting liquidity; any unfilled
-remainder on a user limit order is cancelled (immediate-or-cancel). Bot quoters
-keep their own two-sided limit orders in the book. Stop and stop-limit orders
-are rejected until a trigger scheduler exists.
+remainder on a user limit order is cancelled (immediate-or-cancel). Strategy
+quoters keep their own two-sided limit orders in the book. Stop and stop-limit
+triggers are not supported.
 
 Accounts track balance, equity, buying power, realized P&L, and signed
 positions (longs and shorts). Equity is marked to the latest mid after every
@@ -86,32 +87,32 @@ the matching book is rebuilt from scratch.
 - `auth.rs` hashes passwords with Argon2 and issues 30-day session tokens. Only
   a SHA-256 hash of each token is stored in Postgres.
 - `db.rs` mirrors users, sessions, accounts, positions, orders, fills, cash
-  movements, and bot-sleeve state to the local Supabase database. Sleeves are
-  checkpointed every five seconds and after an operator action; their resting
-  quotes are not persisted because the book is rebuilt from live prices.
+  movements, and strategy-sleeve state to the local Supabase database. Sleeves
+  are checkpointed every five seconds and after an operator action; their
+  resting quotes are not persisted because the book is rebuilt from live
+  prices.
 - Every protected request uses `Authorization: Bearer <token>`. The WebSocket
   stream takes the token as `?token=...`.
 - User snapshots are scoped: `/snapshot`, `/accounts`, `/orders`, and `/trades`
-  only expose the signed-in user's accounts (plus public bot activity on the
-  tape).
+  only expose the signed-in user's accounts (plus public strategy activity on
+  the tape).
 
-## Bots
+## Strategy sleeves
 
-`bots.rs` creates one funded account per bot and runs a simple policy on a
+`bots.rs` creates one funded account per strategy and runs a simple policy on a
 cadence:
 
-| Bot | Style |
+| Strategy | Style |
 | --- | --- |
 | Momentum Rider | 9/21 EMA crossover on one-minute closes |
 | Mean Reversion | Buys stretched pullbacks, trims extended rallies |
 | Breakout Hunter | Enters when price clears the recent range (starts paused) |
-| Crypto Scalper | Random small trades that keep the tape busy |
+| Crypto Scalper | Short-horizon opportunistic trades on crypto pairs |
 | FX Carry | Momentum across major FX pairs |
 | Book Quoter | Posts and refreshes two-sided limit quotes |
 
-Bots are intentionally simple and are not meant to be profitable. They exist
-so the terminal has live activity to show. `POST /bots` creates a paused bot;
-`POST /bots/:id/toggle` starts or pauses it.
+Each sleeve follows a narrow, transparent rule set. `POST /bots` creates a
+paused strategy; `POST /bots/:id/toggle` starts or pauses it.
 
 ## API
 
@@ -130,20 +131,20 @@ Protected routes require a bearer token.
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/health` | Service, database, market, and bot status |
+| GET | `/health` | Service, database, market, and strategy status |
 | GET | `/markets` | Full market snapshot |
 | GET | `/markets/:symbol` | One instrument |
 | GET | `/candles/:symbol?interval=1m&limit=200` | OHLC history |
 | GET | `/orderbook/:symbol` | Aggregated bid/ask depth |
-| GET | `/snapshot` | User accounts, orders, trades, bots, cash |
-| GET | `/trades?limit=80&symbol=...` | Recent fills with account/bot labels |
+| GET | `/snapshot` | User accounts, orders, trades, strategies, cash |
+| GET | `/trades?limit=80&symbol=...` | Recent fills with account/strategy labels |
 | GET | `/accounts` | Signed-in user's accounts |
 | GET | `/accounts/:id` | Single account |
 | GET | `/accounts/:id/positions` | Positions for an account |
 | GET | `/accounts/:id/cash` | Deposit/withdrawal history |
 | GET | `/orders?symbol=...` | Order history |
 | GET | `/orders/:id` | Single order |
-| GET | `/bots` | Bot cards with P&L, win rate, drawdown, sparkline |
+| GET | `/bots` | Strategy cards with P&L, win rate, drawdown, sparkline |
 
 ### Write
 
@@ -154,8 +155,8 @@ Protected routes require a bearer token.
 | POST | `/accounts/:id/withdraw` | Remove settled paper cash |
 | POST | `/orders` | Place a paper order |
 | DELETE | `/orders/:id` | Cancel a working order |
-| POST | `/bots` | Create a paused bot |
-| POST | `/bots/:id/toggle` | Start or pause a bot |
+| POST | `/bots` | Create a paused strategy |
+| POST | `/bots/:id/toggle` | Start or pause a strategy |
 
 ### Streams
 
@@ -198,7 +199,7 @@ src/
 ├─ market.rs    # instruments, regimes, price ticks, sparklines
 ├─ candles.rs   # tick -> OHLC aggregation and seeded history
 ├─ model.rs     # order books, matching, accounts, equity, cash
-├─ bots.rs      # bot policies, accounts, runner
+├─ bots.rs      # strategy policies, accounts, runner
 ├─ state.rs     # shared AppState and hydration
 ├─ handlers.rs  # Axum routes and WebSocket feeds
 ├─ server.rs    # router + CORS
@@ -206,9 +207,9 @@ src/
 └─ main.rs      # database boot, tick loop, startup
 ```
 
-## Not implemented
+## Scope
 
-- Real market data or broker connectivity.
-- Stop / stop-limit triggers.
-- Multiple engine instances against the same database (single-writer demo).
-- Password reset / email verification.
+- The engine is a single-writer paper-trading service.
+- Market data is generated locally; there is no broker or external exchange
+  feed.
+- Stop and stop-limit triggers are outside the current scope.

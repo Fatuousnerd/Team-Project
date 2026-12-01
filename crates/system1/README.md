@@ -5,8 +5,8 @@ Ollama-backed **System 1** decision layer for the Meridian trading app.
 The crate is intentionally independent from `crates/bot`. It accepts a
 point-in-time market/account snapshot, asks a locally served **decision model**
 for an action, and returns an order-ready decision after deterministic risk
-guardrails. The desktop app (or a future bot loop) can depend on it without
-pulling in Axum or the mock engine.
+guardrails. The desktop app (or a strategy worker) can depend on it without
+pulling in Axum or the market engine.
 
 Default model: **`tev1:4b`** at `http://127.0.0.1:11434`.
 
@@ -101,8 +101,8 @@ match outcome.decision.action {
 }
 ```
 
-`TradingContext` owns the snapshot. `RiskPolicy` lives inside it, so the demo
-UI can use the same engine with different guardrails per account.
+`TradingContext` owns the snapshot. `RiskPolicy` lives inside it, so the UI can
+use the same engine with different guardrails per account.
 
 ## Configuration
 
@@ -185,20 +185,16 @@ model.
 
 The crate does not place orders and does not know about `crates/bot` order
 types. That translation belongs in the caller, which keeps the model layer
-independent and prevents accidental coupling to the mock engine.
+independent and prevents accidental coupling to the market engine.
 
-## Limitations
+## Operational notes
 
 - Designed for a local, trusted Ollama instance. No authentication or TLS is
   configured by default (HTTPS URLs are accepted if the build has a TLS
   backend; the default features deliberately do not include one).
-- Decision models score each question with a forward pass, and Ollama counts
-  the shared state again for each question. On the 4-core CPU machine used for
-  development, the full five-question profile took about **17 minutes** per
-  decision (21k evaluated input tokens across five passes). The default timeout
-  is set to 30 minutes for that reason. Use a GPU, keep the model loaded, or
-  switch to a smaller decision model such as `tev1:0.8b` when latency matters.
-- Small models can be confidently wrong. The guardrails cap damage; they do not
-  guarantee profit. Paper-trade and review outcomes before risking capital.
+- The shared state is sent with each question, so latency scales with model
+  size, context length, and hardware. Keep the model loaded or choose a smaller
+  decision model when latency matters.
+- Guardrails cap position size and risk; they do not guarantee profitability.
 - The state is capped at 40 candles by default to stay well inside an 8k
   context window.

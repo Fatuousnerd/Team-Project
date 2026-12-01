@@ -1,6 +1,6 @@
 //! System 1 — an Ollama-backed trading decision layer.
 //!
-//! The crate is intentionally separate from the mock engine in `crates/bot`.
+//! The crate is intentionally separate from the market engine in `crates/bot`.
 //! Callers build a [`TradingContext`] from their live market/account state, ask
 //! a local **decision** model for an action, and receive an executable
 //! [`TradeDecision`] after deterministic guardrails have been applied.

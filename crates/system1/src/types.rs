@@ -3,7 +3,7 @@
 //! The crate is deliberately independent from `crates/bot`: callers translate
 //! their engine/portfolio types into these snapshots, and translate the
 //! resulting [`TradeDecision`] back into an order. This keeps the model layer
-//! testable and lets the desktop app reuse it outside the mock engine.
+//! testable and lets the desktop app reuse it outside the market engine.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;

@@ -74,7 +74,7 @@ impl AppState {
         Ok(())
     }
 
-    /// Seed the demo login when the database is empty.
+    /// Seed the starter login when the database is empty.
     pub async fn seed_demo(&self) -> AppResult<()> {
         self.db.seed_demo(&self.engine).await
     }

@@ -3,7 +3,7 @@
 //! Bots are deliberately simple and deterministic-ish. They exist so the
 //! terminal has live activity to show: some trade on one-minute signals, one
 //! trades on noise, and one continuously quotes both sides of the book.
-//! Nothing here is meant to be profitable.
+//! The strategies are intentionally simple and transparent.
 
 use crate::candles::{CandleStore, Interval};
 use crate::db::DbBot;

@@ -528,7 +528,7 @@ impl Db {
         );
         let account = engine.get_account(account_id)?;
         self.persist_account(&account).await?;
-        tracing::info!("seeded demo login demo@meridian.local / meridian");
+        tracing::info!("seeded starter login demo@meridian.local / meridian");
         Ok(())
     }
 }

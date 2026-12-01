@@ -29,7 +29,7 @@ docker compose -f supabase/docker-compose.yml down       # keep data
 docker compose -f supabase/docker-compose.yml down -v    # wipe data
 ```
 
-The first engine start seeds one demo login:
+The first engine start creates one starter login:
 
 ```text
 demo@meridian.local / meridian
